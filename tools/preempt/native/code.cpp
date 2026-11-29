@@ -320,17 +320,44 @@ Instruction Decoder::readOne(StringRef remaining, uint64_t pc, uint64_t &length)
     return describe(inst, remaining.take_front(length), pc, false);
 }
 
-static void decode(Decoder &decoder, Instructions &result, StringRef bytes, uint64_t base, ArrayRef<TextSpan> spans) {
+using FunctionStarts = DenseMap<uint64_t, SmallVector<uint64_t, 16>>;
+
+static FunctionStarts functionStarts(const Image &image) {
+    FunctionStarts starts;
+    if (image.format != Format::Elf || image.arch != LLAM_PREEMPT_METADATA_ARCH_X86_64) return starts;
+    // ELF x86 may store compiler data, such as the UBSan type prefix, between
+    // functions. Only actual function symbols may restart the linear decode.
+    for (const auto &symbol : image.object->symbols()) {
+        if (checked(symbol.getType()) != object::SymbolRef::ST_Function) continue;
+        const auto section = checked(symbol.getSection());
+        if (section == image.object->section_end() || !section->isText()) continue;
+        const uint64_t address = checked(symbol.getAddress());
+        const uint64_t base = section->getAddress();
+        require(address >= base && address - base < section->getSize(), "ELF function symbol outside executable section");
+        starts[section->getIndex()].push_back(address - base);
+    }
+    for (auto &row : starts) {
+        llvm::sort(row.second);
+        row.second.erase(std::unique(row.second.begin(), row.second.end()), row.second.end());
+    }
+    return starts;
+}
+
+static void decode(Decoder &decoder, Instructions &result, StringRef bytes, uint64_t base,
+                   ArrayRef<TextSpan> spans, ArrayRef<uint64_t> starts) {
     uint64_t offset = 0;
+    auto next = starts.begin();
     for (const TextSpan &span : spans) {
         while (offset < bytes.size() && base + offset < span.end) {
+            while (next != starts.end() && *next <= offset) ++next;
             const uint64_t pc = base + offset;
+            const uint64_t limit = next == starts.end() ? bytes.size() : *next;
+            const auto remaining = slice(bytes, offset, limit - offset);
             uint64_t length = 0;
-            const Instruction inst = decoder.readOne(bytes.drop_front(offset), pc, length);
+            const Instruction inst = decoder.readOne(remaining, pc, length);
             if (pc >= span.begin && inst.size)
                 require(result.try_emplace(pc, inst).second, "ambiguous decoded instruction location");
-            const auto remaining = bytes.size() - offset;
-            require(length <= remaining, "decoder overran executable bytes");
+            require(length <= remaining.size(), "decoder overran executable bytes");
             offset += length ? length : 1;
         }
     }
@@ -339,6 +366,7 @@ static void decode(Decoder &decoder, Instructions &result, StringRef bytes, uint
 Instructions decodeSections(const Image &image, ArrayRef<TextSpan> spans) {
     Decoder decoder(image);
     Instructions decoded;
+    const auto functions = functionStarts(image);
     for (const Region &section : image.sections) {
         if (!section.executable || !section.size) continue;
         SmallVector<TextSpan, 32> contained;
@@ -346,16 +374,30 @@ Instructions decodeSections(const Image &image, ArrayRef<TextSpan> spans) {
             if (section.contains(span.begin, span.end - span.begin)) contained.push_back(span);
         if (contained.empty()) continue;
         llvm::sort(contained, [](const TextSpan &a, const TextSpan &b) { return a.begin < b.begin; });
-        decode(decoder, decoded, slice(image.bytes(), section.offset, section.fileSize), section.address, contained);
+        ArrayRef<uint64_t> starts;
+        if (!functions.empty()) {
+            for (const auto &native : image.object->sections()) {
+                if (native.getAddress() == section.address && checked(native.getName()) == section.name) {
+                    if (auto entry = functions.find(native.getIndex()); entry != functions.end()) starts = entry->second;
+                    break;
+                }
+            }
+        }
+        decode(decoder, decoded, slice(image.bytes(), section.offset, section.fileSize), section.address, contained, starts);
     }
     return decoded;
 }
 
-Instructions decodeObjectSection(const Image &image, StringRef bytes, uint64_t address) {
+Instructions decodeObjectSection(const Image &image, const object::SectionRef &section,
+                                 StringRef bytes, uint64_t address) {
     Decoder decoder(image);
     Instructions decoded;
+    const auto functions = functionStarts(image);
+    auto entry = functions.find(section.getIndex());
+    ArrayRef<uint64_t> starts;
+    if (entry != functions.end()) starts = entry->second;
     const TextSpan span{address, address_add(address, bytes.size())};
-    decode(decoder, decoded, bytes, address, {span});
+    decode(decoder, decoded, bytes, address, {span}, starts);
     return decoded;
 }
 

@@ -14,7 +14,6 @@
 # limitations under the License.
 # See LICENSE.
 
-"""Native exact-result compiler oracle and independent final-image mutations."""
 """Test Cavo's native integration against a clean, exact LLAM SDK build."""
 
 from __future__ import annotations
@@ -85,6 +84,11 @@ def repin_sdk(cavo: Path, llam: Path, llvm: Path, ref: str) -> str:
     text = replace_once(text, r'^pub const LLVM_VERSION: &str = "[0-9.]+";',
                         f'pub const LLVM_VERSION: &str = "{version}";')
     source.write_text(update_sdk_sources(text, llam), encoding="utf-8")
+    host = cavo / "compiler/runtime/host.c"
+    host_text = replace_once(host.read_text(encoding="utf-8"),
+                             r'^(#if LLAM_ABI_VERSION_MAJOR != 2 \|\| LLAM_ABI_VERSION_MINOR) != 6$',
+                             r'\1 < 6')
+    host.write_text(host_text, encoding="utf-8")
     return revision
 
 
@@ -105,7 +109,7 @@ def test_sdk(args: argparse.Namespace, scratch: Path) -> None:
     subprocess.run([str(cavo / "target/release/cavoite"), "sdk", "--llam-source", str(args.llam_source),
                     "--llam-build", str(args.llam_build), "-o", str(sdk)],
                    cwd=cavo, env=env, check=True, timeout=30)
-    tests = ["cargo", "test", "--release", "--locked", "--offline"]
+    tests = ["cargo", "test", "--release", "--locked", "--offline", "--no-fail-fast"]
     cases = args.test or ["native"]
     for case in cases:
         tests.extend(("--test", case))

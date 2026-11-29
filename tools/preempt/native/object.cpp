@@ -126,7 +126,7 @@ Instructions ObjectLayout::decode() const {
     Instructions result;
     for (const auto &s : sections) {
         if (!s.text) continue;
-        const auto code = decodeObjectSection(image, s.bytes, s.address);
+        const auto code = decodeObjectSection(image, s.section, s.bytes, s.address);
         result.insert(code.begin(), code.end());
     }
     return result;

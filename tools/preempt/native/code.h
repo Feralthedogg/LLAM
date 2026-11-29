@@ -64,7 +64,8 @@ using Instructions = llvm::DenseMap<uint64_t, Instruction>;
 using NativeEntries = std::map<uint64_t, const llam_llpm2_entry_t *>;
 
 Instructions decodeSections(const Image &image, ArrayRef<TextSpan> spans);
-Instructions decodeObjectSection(const Image &image, StringRef bytes, uint64_t address);
+Instructions decodeObjectSection(const Image &image, const llvm::object::SectionRef &section,
+                                 StringRef bytes, uint64_t address);
 const Instruction &at(const Instructions &code, uint64_t pc);
 void checkOrdinary(const Instruction &instruction, const llam_llpm2_entry_t &entry, uint64_t pc);
 void checkThunk(const Image &image, const EntryView &view, const Instructions &code);

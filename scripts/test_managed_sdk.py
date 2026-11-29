@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def run(command: list[str], *, env: dict[str, str], success: bool = True) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=60)
     if success and result.returncode:
-        raise AssertionError(f"{command!r}\n{result.stdout}\n{result.stderr}")
+        raise AssertionError(f"{command!r} exited {result.returncode}\n{result.stdout}\n{result.stderr}")
     if not success and result.returncode == 0:
         raise AssertionError(f"unexpected acceptance: {command!r}")
     return result

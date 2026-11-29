@@ -190,9 +190,9 @@ def check_toolchain(plugin: Path, tools: tuple[Path, ...]) -> None:
             f"unqualified LLVM toolchain: {version!r}")
     pattern = r"\b(?:version|LLD)\s+" + re.escape(version) + r"(?=\s|$)"
     for tool in tools:
-        output = subprocess.run([str(tool), "--version"], check=True, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
-        require(re.search(pattern, output) is not None, f"{tool.name} must match plugin LLVM {version}")
+        result = subprocess.run([str(tool), "--version"], check=False, text=True, capture_output=True)
+        require(result.returncode == 0, f"{tool} --version failed ({result.returncode}): {result.stderr.strip()}")
+        require(re.search(pattern, result.stdout) is not None, f"{tool.name} must match plugin LLVM {version}")
 
 
 def target_profile_flags(inv: Invocation, triple: str) -> list[str]:
