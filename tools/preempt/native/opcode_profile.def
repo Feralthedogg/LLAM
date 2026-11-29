@@ -26,7 +26,7 @@ LLAM_OPCODE_PROFILE(ARM_SAFE,
     R"llam(.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|fadd|fsub|fmul|fdiv|fmax|fmin|fmaxnm|fminnm|fn)llam"
     R"llam(mul|fabs|fneg|fsqrt|fmov|fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnm)llam"
     R"llam(add|fnmsub|dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|xtn2?|sqxtn)llam"
-    R"llam(2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|cmeq|cmgt|cmhi|smax|smin|umax|umin)$)llam"
+    R"llam(2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|cmeq|cmgt|cmlt|cmhi|shl|ushl|sshl|smax|smin|umax|umin)$)llam"
 )
 LLAM_OPCODE_PROFILE(X86_SAFE,
     R"llam(^((mov|lea|add|adc|sub|sbb|and|or|xor|cmp|test|inc|dec|neg|not|shl|shr|shld|shrd|sar|rol)llam"

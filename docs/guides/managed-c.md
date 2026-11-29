@@ -135,14 +135,14 @@ and decoded continuations. The final verifier checks resolved calls and
 loader-bound guards and grants the image seal. The installed managed driver
 checks generated objects and the linked image automatically.
 
-The Linux x86_64 and AArch64 release jobs build and qualify the managed
-producer before including it in the SDK. Local POSIX release packaging reads
+The Linux x86_64, Linux AArch64, and macOS ARM64 release jobs build and
+qualify the managed producer before including it in the SDK. Local POSIX release packaging reads
 `build-managed/llam_managed_pass.so` or the explicit `LLAM_MANAGED_PLUGIN_PATH`.
-Windows packaging includes the producer in the selected build configuration
-when that configuration provides `llam_managed_pass.dll`.
-The Windows integration workflow builds the producer and verifier with the
-MSYS2 UCRT64 LLVM 23.1 and MinGW toolchain. It also runs the sealed PE fixture
-through the ordinary managed runtime constructor on the Windows host.
+The Windows release pairs the Visual Studio runtime with the producer and
+verifier built against MSYS2 UCRT64 LLVM 23.1. Put that matching toolchain on
+`PATH` for the DLL dependencies. The integration workflow exercises sealed PE
+admission through the ordinary constructor in both Visual Studio and MinGW
+runtime builds.
 
 ## Required compiler and SDK CI
 

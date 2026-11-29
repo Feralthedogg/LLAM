@@ -39,7 +39,12 @@ void fill(u64 *out, u64 v, int n) {
 typedef u32 v4u32 __attribute__((vector_size(16)));
 typedef u8 v4u8 __attribute__((vector_size(4)));
 typedef u8 v16u8 __attribute__((vector_size(16)));
+typedef signed char v8s8 __attribute__((vector_size(8)));
 void narrow(v4u8 *out, const v4u32 *in) { *out = __builtin_convertvector(*in, v4u8); }
+void invert(v16u8 *out, const v16u8 *in) { *out = ~*in; }
+void shift_left(v16u8 *out, const v16u8 *in) { *out = *in << 3U; }
+void shift_by_lane(v4u32 *out, const v4u32 *in, v4u32 shifts) { *out = *in << (shifts & 31U); }
+void negative_mask(v8s8 *out, const v8s8 *in) { *out = *in < (v8s8){0}; }
 void reverse(v16u8 *out, const v16u8 *in) {
     *out = __builtin_shufflevector(*in, *in, 15, 14, 13, 12, 11, 10, 9, 8,
                                           7, 6, 5, 4, 3, 2, 1, 0);

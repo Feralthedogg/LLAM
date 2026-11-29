@@ -297,6 +297,19 @@ class ManagedCompilerTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(subprocess.run([str(output)], check=False, timeout=10).returncode, 0)
 
+    def test_fast_and_global_instruction_selectors_through_final_seal(self) -> None:
+        source = self.work / "selectors.c"
+        source.write_text("void llam_managed_native_enter(void) {}\n"
+                          "void llam_managed_native_leave(void) {}\n"
+                          "__attribute__((noinline)) int transform(int n) { return 11 * n + 7; }\n"
+                          "int main(int argc, char **argv) { (void)argv; return transform(argc) != 18; }\n")
+        for selector in ("fast", "global"):
+            with self.subTest(selector=selector):
+                output = self.work / f"selector-{selector}"
+                result = self.driver(f"--llam-isel={selector}", "-O1", str(source), "-o", str(output))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual(subprocess.run([str(output)], check=False, timeout=10).returncode, 0)
+
     def test_ubsan_traps_are_never_safe_continuation_pcs(self) -> None:
         source = self.work / "ubsan.c"
         source.write_text(

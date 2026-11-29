@@ -76,7 +76,7 @@ cmake -S . -B build-windows -G "Ninja" -DCMAKE_BUILD_TYPE=Release -DLLAM_ENABLE_
 | `OBJDIR` | Object output directory for alternate sanitizer or profiling builds. |
 | `WINDOWS_CMAKE_ARGS` | Extra CMake generator/config args when Make delegates on Windows. |
 | `LLAM_VERSION` | Version override used by release/package flows. |
-| `LLAM_EXPERIMENTAL_ASYNC_PREEMPT` | `auto`, `0`, or `1`. `auto` builds native asynchronous preemption on Linux x86_64 and aarch64 and on macOS arm64. In a build without a backend, `llam_runtime_create()` and `llam_runtime_init()` fail with `ENOTSUP` and the `*_compat` constructors still work. |
+| `LLAM_EXPERIMENTAL_ASYNC_PREEMPT` | `auto`, `0`, or `1`. `auto` builds native asynchronous preemption on Linux and macOS x86_64 and ARM64. Windows uses the separate CMake option, enabled by default for MinGW and Visual Studio x86_64. A build without a backend uses the `*_compat` constructors. |
 | `LLAM_PREEMPT_TOOLING` | `off`, `auto`, or `required` for the optional compiler metadata tooling. Defaults to `off`. |
 
 Examples:
