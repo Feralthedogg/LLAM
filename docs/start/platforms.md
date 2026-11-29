@@ -39,7 +39,7 @@ matrix is separate from the runtime/backend matrix above:
 | macOS ARM64 | Ordinary compiler C, original-M/fresh-P restore, mixed compatibility lane, affine TLS destruction/refill, dynamic Ps and shutdown tested natively. |
 | Linux ARM64 | Native ARM64 Linux kernel/container execution; signal mailbox, LLPM2 ELF image admission, ordinary C and registered M/P tests. |
 | Linux x86-64 | Native Linux x86-64 CI covers signal frames, register/error/mask preservation, registered Ms/Ps, affine lifetime and dynamic P cases. Explicit two-P/one-CPU oversubscription tests are separate from hardware/performance qualification; wider ISA state still requires its native probe. |
-| Windows x86-64 / MinGW | Actual Windows 10 x64 tests cover LLPM2 PE admission, ordinary C, registered Ms/Ps, native FLS destruction/refill and shutdown. The LLVM 23.1.2 producer was cross-hosted; native Windows LLVM tooling installation and the MSVC asynchronous profile remain separate gates. Ordinary MSVC runtime/IOCP builds are covered by native Windows CI. |
+| Windows x86-64 / MinGW | Native Windows CI builds the LLVM 23.1 managed producer and verifier with MSYS2 UCRT64 and exercises LLPM2 PE admission through `llam_runtime_create`. Windows tests also cover registered Ms/Ps, native FLS destruction/refill and shutdown. The MSVC profile covers the ordinary runtime and IOCP. |
 | macOS x86-64 | The ordinary Intel runtime passes native CI. The experimental Mach asynchronous adapter requires explicit enablement and is not qualified by that CI; Rosetta is rejected as a native profile. |
 
 Qualified Linux, macOS ARM64 and MinGW builds compile the native backend by

@@ -579,8 +579,13 @@ int llam_async_shared_signal_handle(llam_async_signal_binding_t *binding,
         binding->refusal.sp = llam_signal_frame_sp(frame);
         binding->refusal.pstate = llam_signal_frame_flags(frame);
 #if LLAM_ARCH_AARCH64
-        memcpy(binding->refusal.first_record, frame->uc_mcontext.__reserved,
-               sizeof(binding->refusal.first_record));
+        const unsigned char *records = frame->uc_mcontext.__reserved;
+        memcpy(binding->refusal.first_record, records, sizeof(binding->refusal.first_record));
+        size_t next = binding->refusal.first_record[1];
+        memset(binding->refusal.second_record, 0, sizeof(binding->refusal.second_record));
+        if (next >= sizeof(binding->refusal.first_record) &&
+            next <= sizeof(frame->uc_mcontext.__reserved) - sizeof(binding->refusal.second_record))
+            memcpy(binding->refusal.second_record, records + next, sizeof(binding->refusal.second_record));
 #else
         binding->refusal.first_record[0] = frame->uc_mcontext.mc_flags;
         binding->refusal.first_record[1] = (uint32_t)frame->uc_mcontext.mc_fpformat;
@@ -1937,6 +1942,16 @@ uint64_t llam_async_shared_effective_quantum(const llam_runtime_t *runtime) {
 
 
 #if LLAM_ASYNC_CONTEXT_SIGNAL
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+static void llam_shared_signal_capture_diagnostic(const llam_async_signal_binding_t *binding, int error) {
+    static atomic_uint samples;
+    if (getenv("LLAM_TEST_ASYNC_CAPTURE_DIAGNOSTICS") == NULL || atomic_fetch_add(&samples, 1U) >= 8U) return;
+    fprintf(stderr, "signal capture refused: error=%d flags=%llx records=%x:%u,%x:%u\n", error,
+            (unsigned long long)binding->refusal.pstate, binding->refusal.first_record[0],
+            binding->refusal.first_record[1], binding->refusal.second_record[0], binding->refusal.second_record[1]);
+}
+#endif
+
 static void llam_shared_signal_complete(llam_shared_control_t *control,
                                         const llam_async_signal_result_t *result) {
     llam_shared_bank_t *bank = result->request.bank;
@@ -1952,6 +1967,10 @@ static void llam_shared_signal_complete(llam_shared_control_t *control,
 #endif
         return; /* Bank reader remains until READY handoff or exact OBSERVED. */
     }
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+    if (kind == LLAM_ASYNC_SIGNAL_CAPTURE)
+        llam_shared_signal_capture_diagnostic(control->native_binding, result->error);
+#endif
     llam_shared_lock(control);
     if (kind == LLAM_ASYNC_SIGNAL_CAPTURE && control->capture_op == bank) {
         atomic_fetch_add_explicit(&llam_shared_shard(control)->metrics.async_preempt_deferred_unsafe,

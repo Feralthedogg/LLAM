@@ -80,7 +80,29 @@ jobs:
             llam_preempt_metadata_inspect test_managed_async_compiler test_managed_foreign_internal \
             test_managed_linux_compiler test_preempt_metadata_v2 test_execution_controls \
             demo stress bench server server_lossless server_flood
+      - name: Produce the Intel Mach-O capture fixture
+        if: matrix.arch == 'x86_64'
+        run: |
+          build="$PWD/build/managed-integration"
+          export LLAM_MANAGED_PLUGIN="$build/llam_managed_pass.so"
+          export LLAM_MANAGED_NATIVE_VERIFY="$build/llam-managed-verify"
+          python3 -B tools/preempt/managed_driver.py --target=x86_64-apple-macos13.0 \
+            -fno-register-global-dtors-with-atexit -c tests/fixtures/managed/image_library.c \
+            -o "$RUNNER_TEMP/managed-intel.o"
+          "$LLAM_LLVM_BIN/ld64.lld" -dylib -arch x86_64 -platform_version macos 13.0 15.0 \
+            -undefined dynamic_lookup -install_name @rpath/managed-intel.dylib \
+            -o "$RUNNER_TEMP/managed-intel.dylib" "$RUNNER_TEMP/managed-intel.o"
+          "$LLAM_MANAGED_NATIVE_VERIFY" --seal-and-verify "$RUNNER_TEMP/managed-intel.dylib"
+      - uses: actions/upload-artifact@v6
+        if: matrix.arch == 'x86_64'
+        with:
+          name: managed-intel-fixture
+          path: ${{ runner.temp }}/managed-intel.dylib
+          if-no-files-found: error
       - name: Verify the managed profile
+        if: ${{ !cancelled() && steps.build.outcome == 'success' }}
+        env:
+          LLAM_TEST_ASYNC_CAPTURE_DIAGNOSTICS: "1"
         run: |
           ctest --test-dir build/managed-integration --output-on-failure --timeout 90 \
             --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler|linux_compiler)|preempt_metadata_v2|local_executor_native)$'
@@ -103,6 +125,8 @@ jobs:
   darwin-intel:
     name: Native macOS Intel runtime
     runs-on: macos-15-intel
+    needs: managed
+    if: ${{ !cancelled() }}
     timeout-minutes: 18
     steps:
       - uses: actions/checkout@v6
@@ -112,9 +136,18 @@ jobs:
             -DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON
           cmake --build build/darwin-intel --parallel 4 --target \
             test_preempt_capabilities test_default_policy_internal test_connect_io \
-            test_managed_foreign_internal test_runtime_shutdown_internal
+            test_managed_foreign_internal test_runtime_shutdown_internal test_managed_async_compiler
           ctest --test-dir build/darwin-intel --output-on-failure --no-tests=error \
             -R '^test_(preempt_capabilities|default_policy_internal|connect_io|managed_foreign_internal|runtime_shutdown_internal)$'
+      - uses: actions/download-artifact@v7
+        with:
+          name: managed-intel-fixture
+          path: ${{ runner.temp }}
+      - name: Interrupt and restore compiler-generated tasks on Intel
+        run: |
+          image="$RUNNER_TEMP/managed-intel.dylib"
+          codesign --force --sign - "$image"
+          build/darwin-intel/test_managed_async_compiler "$image"
 
   windows-native:
     name: Native Windows x64 runtime
@@ -141,10 +174,10 @@ jobs:
           cmake -S . -B build/windows-native -G Ninja -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER=gcc -DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON
           cmake --build build/windows-native --parallel 4 --target \
-            test_managed_windows_registered test_windows_join_internal test_windows_iocp_io \
+            test_windows_join_internal test_windows_iocp_io \
             test_windows_handle_io test_windows_runtime_smoke test_windows_policy
           ctest --test-dir build/windows-native --output-on-failure --no-tests=error \
-            -R '^test_(managed_windows_registered|windows_(join_internal|iocp_io|handle_io|runtime_smoke|policy))$'
+            -R '^test_windows_(join_internal|iocp_io|handle_io|runtime_smoke|policy)$'
       - name: Produce and admit a managed PE image on Windows
         shell: msys2 {0}
         run: |

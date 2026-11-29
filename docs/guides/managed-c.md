@@ -141,6 +141,9 @@ producer before including it in the SDK. Local POSIX release packaging reads
 `build-managed/llam_managed_pass.so` or the explicit `LLAM_MANAGED_PLUGIN_PATH`.
 Windows packaging includes the producer in the selected build configuration
 when that configuration provides `llam_managed_pass.dll`.
+The Windows integration workflow builds the producer and verifier with the
+MSYS2 UCRT64 LLVM 23.1 and MinGW toolchain. It also runs the sealed PE fixture
+through the ordinary managed runtime constructor on the Windows host.
 
 ## Required compiler and SDK CI
 
