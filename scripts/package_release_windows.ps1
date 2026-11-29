@@ -341,6 +341,11 @@ if (Test-Path -LiteralPath $ManagedPlugin) {
     }
     Copy-Item -LiteralPath @($ManagedPlugin, "$ManagedPlugin.llvm-version") -Destination $PluginDirectory
     Copy-Item -LiteralPath @($Launcher, "$Launcher.license") -Destination (Join-Path $Stage "bin")
+    $Verifier = Join-Path $ConfigDir "llam-managed-verify.exe"
+    if (Test-Path -LiteralPath $Verifier) {
+        Assert-NoReparsePoints $Verifier
+        Copy-Item -LiteralPath $Verifier -Destination (Join-Path $Stage "bin")
+    }
     foreach ($Name in @("managed_driver.py", "managed_verify.py", "managed_runtime_contracts.def")) {
         $InputPath = Join-Path $Root "tools\preempt\$Name"
         Assert-NoReparsePoints $InputPath

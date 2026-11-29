@@ -41,6 +41,8 @@ preempt_plugin_explicit=0
 preempt_plugin_source="${LLAM_PREEMPT_PLUGIN_PATH:-${PREEMPT_TOOLING_BUILD_DIR:-build-preempt-tools}/llam_preempt_pass.so}"
 managed_plugin_source="${LLAM_MANAGED_PLUGIN_PATH:-$root_dir/build-managed/llam_managed_pass.so}"
 managed_plugin_available=0
+managed_verify_source="${LLAM_MANAGED_VERIFY_PATH:-$(dirname -- "$managed_plugin_source")/llam-managed-verify}"
+managed_verify_available=0
 
 case "$preempt_tooling" in
     off|auto|required) ;;
@@ -430,6 +432,14 @@ if [ -n "${LLAM_MANAGED_PLUGIN_PATH:-}" ] || [ -e "$managed_plugin_source" ] || 
         validate_release_input_file "$root_dir/tools/preempt/$file"
     done
     managed_plugin_available=1
+    if [ -n "${LLAM_MANAGED_VERIFY_PATH:-}" ] || [ -e "$managed_verify_source" ] || [ -L "$managed_verify_source" ]; then
+        validate_release_input_file "$managed_verify_source"
+        if [ ! -x "$managed_verify_source" ]; then
+            echo "managed image verifier must be executable: $managed_verify_source" >&2
+            exit 1
+        fi
+        managed_verify_available=1
+    fi
 fi
 
 case "$host_os" in
@@ -540,6 +550,9 @@ if [ "$managed_plugin_available" -eq 1 ]; then
     cp "$managed_plugin_source" "$stage/lib/llam/llam_managed_pass.so"
     cp "$managed_plugin_source.llvm-version" "$stage/lib/llam/llam_managed_pass.so.llvm-version"
     cp "$root_dir/tools/llam-managed-clang" "$stage/bin/"
+    if [ "$managed_verify_available" -eq 1 ]; then
+        cp "$managed_verify_source" "$stage/bin/llam-managed-verify"
+    fi
     for file in managed_driver.py managed_verify.py managed_runtime_contracts.def; do
         cp "$root_dir/tools/preempt/$file" "$stage/libexec/llam/"
     done

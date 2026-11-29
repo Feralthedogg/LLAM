@@ -122,9 +122,19 @@ code outside managed extents. The final check rejects any overlap of managed
 witnesses. Sanitizer runtimes, section rewriting and unrestricted folding
 require additional profiles.
 
-For separate linking pipelines, `managed_verify.py --seal-and-verify` combines
-sealing, macOS ad hoc signing and verification in one command. It reuses
-decoded instructions only when the code layout and bytes match after signing.
+For separate linking pipelines, `llam-managed-verify --seal-and-verify IMAGE`
+combines sealing, macOS ad hoc signing and verification. The native verifier
+uses LLVM's in-process decoder and the runtime's LLPM parser. It checks the
+final executable mappings, exact call targets and guard control flow for ELF,
+Mach-O and PE. The existing `managed_verify.py` command uses the native verifier
+from the installed SDK when available.
+
+`llam-managed-verify --verify-object OBJECT` checks relocatable ELF, Mach-O
+and COFF objects before link. Its JSON report includes the object SHA-256
+and the unresolved symbol count. This stage checks metadata relocations
+and decoded continuations. The final verifier checks resolved calls and
+loader-bound guards and grants the image seal. The installed managed driver
+checks generated objects and the linked image automatically.
 
 The Linux x86_64 and AArch64 release jobs build and qualify the managed
 producer before including it in the SDK. Local POSIX release packaging reads

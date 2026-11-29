@@ -135,8 +135,8 @@ jobs:
             -DCMAKE_CXX_COMPILER="$llvm_prefix/bin/clang++" \
             -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm" \
             -DLLAM_MANAGED_TOOLING=required -DLLAM_PREEMPT_TOOLING=off
-          cmake --build "$build" --target llam_managed_pass --parallel 2
-          ctest --test-dir "$build" --output-on-failure --no-tests=error -R '^test_managed_compiler$'
+          cmake --build "$build" --target llam_managed_pass llam_managed_verify --parallel 2
+          ctest --test-dir "$build" --output-on-failure --no-tests=error -R '^test_managed_(compiler|native_verify)$'
           printf 'LLAM_MANAGED_PLUGIN_PATH=%s\n' "$build/llam_managed_pass.so" >> "$GITHUB_ENV"
 
       - name: Package POSIX release archive
@@ -187,6 +187,7 @@ jobs:
             cmp "$LLAM_MANAGED_PLUGIN_PATH.llvm-version" \
               "$tmp/prefix-success/lib/llam/llam_managed_pass.so.llvm-version"
             "$tmp/prefix-success/bin/llam-managed-clang" --help
+            "$tmp/prefix-success/bin/llam-managed-verify" --help
           fi
           cmp LICENSE "$tmp/prefix-success/share/llam/LICENSE"
           cmp NOTICE \

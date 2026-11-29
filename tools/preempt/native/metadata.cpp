@@ -207,6 +207,7 @@ void verifyBindings(const Image &image, const EntryView &view) {
     if (e.native_end) (void)image.executable(e.native_entry, e.native_end - e.native_entry);
     if (e.guard_bindings) image.checkImmutable(e.guard_bindings, 16);
     for (const auto &call : view.calls) {
+        require(call.effect < LLAM_LLPM2_EFFECT_UNKNOWN, "unqualified call effect");
         if (call.flags & LLAM_LLPM2_CALL_RUNTIME_BODY) image.checkImmutable(call.native_target, 8);
         else if (!(call.flags & LLAM_LLPM2_CALL_INDIRECT)) (void)image.executable(call.native_target, 1);
     }

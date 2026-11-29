@@ -27,6 +27,8 @@ namespace llam::verify {
 
 using namespace llvm;
 
+json::Object verifyObject(StringRef path, bool optional);
+
 static void replaceImage(StringRef path, StringRef bytes) {
     auto permissions = sys::fs::getPermissions(path);
     require(bool(permissions), "cannot read image permissions");
@@ -89,23 +91,29 @@ static json::Object sealAndVerify(StringRef path) {
 int main(int argc, char **argv) {
     using namespace llam::verify;
     try {
-        bool seal = false, combined = false;
+        bool seal = false, combined = false, object = false, optional = false;
         llvm::StringRef path;
         for (int i = 1; i < argc; ++i) {
             llvm::StringRef arg(argv[i]);
             if (arg == "--help") {
-                llvm::outs() << "usage: llam-managed-verify [--seal | --seal-and-verify] IMAGE\n";
+                llvm::outs() << "usage: llam-managed-verify [--seal | --seal-and-verify | --verify-object] FILE\n";
                 return 0;
             }
             if (arg == "--seal") seal = true;
             else if (arg == "--seal-and-verify") combined = true;
+            else if (arg == "--verify-object" || arg == "--verify-object-if-managed") {
+                object = true;
+                optional = arg == "--verify-object-if-managed";
+            }
             else {
                 require(!arg.starts_with("-") && path.empty(), "unexpected verifier argument");
                 path = arg;
             }
         }
-        require(!path.empty() && !(seal && combined), "provide one image and at most one seal option");
-        llvm::outs() << llvm::formatv("{0}\n", llvm::json::Value(combined ? sealAndVerify(path) : run(path, seal)));
+        require(!path.empty() && unsigned(seal) + unsigned(combined) + unsigned(object) <= 1,
+                "provide one file and at most one verification option");
+        auto report = object ? verifyObject(path, optional) : combined ? sealAndVerify(path) : run(path, seal);
+        llvm::outs() << llvm::formatv("{0}\n", llvm::json::Value(std::move(report)));
         return 0;
     } catch (const std::exception &error) {
         llvm::errs() << "llam-managed-verify: " << error.what() << '\n';

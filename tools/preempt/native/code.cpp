@@ -171,7 +171,7 @@ Decoder::Decoder(const Image &image) : arm(image.arch == LLAM_PREEMPT_METADATA_A
     MCTargetOptions options;
     registers.reset(target->createMCRegInfo(triple));
     assembly.reset(target->createMCAsmInfo(*registers, triple, options));
-    subtarget.reset(target->createMCSubtargetInfo(triple, "", ""));
+    subtarget.reset(target->createMCSubtargetInfo(triple, "", arm ? "+lse" : ""));
     opcodes.reset(target->createMCInstrInfo());
     analysis.reset(target->createMCInstrAnalysis(opcodes.get()));
     context = std::make_unique<MCContext>(triple, *assembly, *registers, *subtarget);
@@ -361,13 +361,14 @@ Instructions decodeObjectSection(const Image &image, StringRef bytes, uint64_t a
 
 const Instruction &at(const Instructions &code, uint64_t pc) {
     auto found = code.find(pc);
-    require(found != code.end(), formatv("PC 0x{0:x-} is not on a decoded instruction boundary", pc).str());
+    if (found == code.end()) throw std::runtime_error(
+        formatv("PC 0x{0:x-} is not on a decoded instruction boundary", pc).str());
     return found->second;
 }
 
 void checkOrdinary(const Instruction &inst, const llam_llpm2_entry_t &entry, uint64_t pc) {
-    require(inst.qualified && (!inst.requiresLse || (entry.required_isa & LLAM_LLPM2_ISA_LSE)),
-            formatv("unqualified final opcode or continuation register at 0x{0:x-}", pc).str());
+    if (!inst.qualified || (inst.requiresLse && !(entry.required_isa & LLAM_LLPM2_ISA_LSE)))
+        throw std::runtime_error(formatv("unqualified final opcode or continuation register at 0x{0:x-}", pc).str());
 }
 
 }

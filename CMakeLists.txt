@@ -482,7 +482,7 @@ if(LLAM_MANAGED_PLUGIN_ACTIVE)
     add_executable(llam_managed_verify
         tools/preempt/native/image.cpp tools/preempt/native/metadata.cpp
         tools/preempt/native/code.cpp tools/preempt/native/thunk.cpp
-        tools/preempt/native/main.cpp)
+        tools/preempt/native/main.cpp tools/preempt/native/object.cpp)
     set_target_properties(llam_managed_verify PROPERTIES OUTPUT_NAME "llam-managed-verify"
         CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
     target_include_directories(llam_managed_verify SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
@@ -2199,6 +2199,11 @@ if(LLAM_MANAGED_PLUGIN_ACTIVE AND Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_managed_compiler.py
             --plugin $<TARGET_FILE:llam_managed_pass> --llvm-bin ${LLVM_TOOLS_BINARY_DIR})
     set_tests_properties(test_managed_compiler PROPERTIES TIMEOUT 180)
+    add_test(NAME test_managed_native_verify
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_managed_compiler.py
+            --plugin $<TARGET_FILE:llam_managed_pass> --llvm-bin ${LLVM_TOOLS_BINARY_DIR}
+            --native-verifier $<TARGET_FILE:llam_managed_verify>)
+    set_tests_properties(test_managed_native_verify PROPERTIES TIMEOUT 180)
     add_test(NAME test_managed_runtime_contracts
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_managed_runtime_contracts.py
             --plugin $<TARGET_FILE:llam_managed_pass> --llvm-bin ${LLVM_TOOLS_BINARY_DIR})
@@ -2513,6 +2518,8 @@ install(
 install(FILES tools/preempt/metadata_v2.h
     DESTINATION ${CMAKE_INSTALL_DATADIR}/llam/preempt COMPONENT PreemptTools)
 if(LLAM_MANAGED_PLUGIN_ACTIVE)
+    install(TARGETS llam_managed_verify
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
     install(TARGETS llam_managed_pass
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/llam COMPONENT PreemptTools
         RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/llam COMPONENT PreemptTools)

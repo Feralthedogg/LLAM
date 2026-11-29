@@ -76,8 +76,20 @@ jobs:
           cmake --build build/managed-integration --parallel 4 --target \
             llam_managed_verify llam_managed_pass llam_runtime llam_runtime_shared \
             llam_preempt_metadata_inspect test_managed_async_compiler test_managed_foreign_internal \
-            test_managed_linux_compiler test_preempt_metadata_v2
+            test_managed_linux_compiler test_preempt_metadata_v2 demo stress bench server server_lossless server_flood
       - name: Verify the managed profile
         run: |
           ctest --test-dir build/managed-integration --output-on-failure --timeout 90 --parallel 2 \
             --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler|linux_compiler)|preempt_metadata_v2)$'
+
+      - uses: actions/checkout@v6
+        with:
+          repository: Feralthedogg/Cavo
+          ref: 82dd47d05ec8d25c026a49e02dd0df9bc38c7011
+          path: cavo-ci
+          persist-credentials: false
+      - name: Exercise Cavo against this SDK
+        run: |
+          python3 -B scripts/test_managed_cavo.py --cavo cavo-ci --llam-source . \
+            --llam-build build/managed-integration --llvm-bin "$LLAM_LLVM_BIN" \
+            --scratch "$RUNNER_TEMP" --test native

@@ -19,6 +19,8 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -50,6 +52,8 @@ class ManagedCompilerTests(unittest.TestCase):
         cls.env = os.environ.copy()
         cls.env.update(LLAM_LLVM_BIN=str(cls.llvm), LLAM_MANAGED_PLUGIN=str(cls.plugin),
                        PYTHONDONTWRITEBYTECODE="1")
+        if OPTIONS.native_verifier is not None:
+            cls.env["LLAM_MANAGED_NATIVE_VERIFY"] = str(OPTIONS.native_verifier.resolve())
         cls.native_flags = []
         if sys.platform == "darwin":
             sdk = subprocess.check_output(["xcrun", "--show-sdk-path"], text=True).strip()
@@ -81,6 +85,42 @@ class ManagedCompilerTests(unittest.TestCase):
         self.assertTrue(any(e.flags & 1 for e in self.entries))
         self.assertTrue(any(c.effect == 0 for e in self.entries for c in e.calls))
         self.assertTrue(any(c.effect == 4 for e in self.entries for c in e.calls))
+
+    def test_native_image_checker_agrees_with_reference(self) -> None:
+        if OPTIONS.native_verifier is None:
+            self.skipTest("native verifier comparison")
+        expected = verify(self.binary, self.llvm / "llvm-objdump")
+        actual = subprocess.check_output([str(OPTIONS.native_verifier), str(self.binary)], text=True, timeout=20)
+        self.assertEqual(json.loads(actual), expected)
+        bad = self.work / "unsealed-native"
+        damaged = bytearray(self.image.data)
+        flags = self.records[0].flags
+        struct.pack_into("<I", damaged, self.records[0].file_offset + 48, flags & ~4)
+        bad.write_bytes(damaged)
+        result = subprocess.run([str(OPTIONS.native_verifier), str(bad)], capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("seal", result.stderr)
+
+    def test_relocatable_pre_verification_reports_exact_input_digest(self) -> None:
+        if OPTIONS.native_verifier is None:
+            self.skipTest("native verifier comparison")
+        source = self.work / "precheck.c"
+        source.write_text("long external(long);\n"
+                          "extern void (*__llam_managed_target(void (*)(void)))(void);\n"
+                          "long entry(long n) { return ((long (*)(long))"
+                          "__llam_managed_target((void (*)(void))external))(n); }\n")
+        obj = source.with_suffix(".o")
+        result = self.driver("-c", str(source), "-o", str(obj))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        actual = subprocess.check_output([str(OPTIONS.native_verifier), "--verify-object", str(obj)],
+                                         text=True, timeout=20)
+        report = json.loads(actual)
+        self.assertEqual(report["object_sha256"], hashlib.sha256(obj.read_bytes()).hexdigest())
+        self.assertEqual(report["unresolved_symbols"], 1)
+        self.assertTrue(report["requires_link_verification"])
+        refused = subprocess.run([str(OPTIONS.native_verifier), str(obj)], capture_output=True, text=True, timeout=20)
+        self.assertNotEqual(refused.returncode, 0)
+        self.assertIn("linked image", refused.stderr)
 
     def test_compiler_required_rejects_unresolved_effects(self) -> None:
         fixtures = {
@@ -645,6 +685,8 @@ guards:
         env = os.environ.copy()
         env.update(LLAM_LLVM_BIN=str(self.llvm), LLAM_MANAGED_PLUGIN=str(OPTIONS.plugin.resolve()),
                    PYTHONDONTWRITEBYTECODE="1")
+        if OPTIONS.native_verifier is not None:
+            env["LLAM_MANAGED_NATIVE_VERIFY"] = str(OPTIONS.native_verifier.resolve())
         result = subprocess.run([sys.executable, str(ROOT / "tools/preempt/managed_driver.py"),
                                  "--llam-managed=required", "--target=" + triple, "-c", str(source), "-o", str(obj)],
                                 env=env, text=True, capture_output=True, timeout=30)
@@ -664,6 +706,12 @@ guards:
         for kind in ("elf", "macho", "pe"):
             with self.subTest(format=kind):
                 path = self.managed_fixture(kind)
+                if OPTIONS.native_verifier is not None:
+                    copy = path.with_suffix(".native-sealed")
+                    shutil.copyfile(path, copy)
+                    native_report = subprocess.check_output(
+                        [str(OPTIONS.native_verifier), "--seal", str(copy)], text=True, timeout=20)
+                    self.assertEqual(json.loads(native_report), verify(copy, self.llvm / "llvm-objdump"))
                 report = verify(path, self.llvm / "llvm-objdump", seal=True)
                 self.assertEqual(report["format"], kind)
                 self.assertGreaterEqual(report["managed_entries"], 3)
@@ -823,6 +871,7 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--llvm-bin", type=Path, required=True)
     parser.add_argument("--plugin", type=Path, required=True)
+    parser.add_argument("--native-verifier", type=Path)
     OPTIONS, remaining = parser.parse_known_args()
     return not unittest.main(argv=[sys.argv[0], *remaining], exit=False).result.wasSuccessful()
 

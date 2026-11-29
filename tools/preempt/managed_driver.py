@@ -28,7 +28,7 @@ import subprocess
 import sys
 import tempfile
 
-from managed_verify import VerificationError, require, seal_and_verify
+from managed_verify import VerificationError, installed_verifier, require, run_native_verifier, seal_and_verify
 
 
 LTO_FLAGS = {"-flto": "full", "-flto=full": "full", "-flto=thin": "thin"}
@@ -217,6 +217,9 @@ def target_profile_flags(inv: Invocation, triple: str) -> list[str]:
         # baseline equivalents retain C acquire/release semantics.
         profile_flags.extend(("-Xclang", "-target-feature", "-Xclang", "-rcpc",
                               "-Xclang", "-target-feature", "-Xclang", "-rcpc-immo"))
+        # An LL/SC reservation cannot survive capture, and outlined atomics
+        # introduce native helper calls. Emit LSE where an atomic needs it.
+        profile_flags.extend(("-Xclang", "-target-feature", "-Xclang", "+lse"))
     return profile_flags
 
 
@@ -242,6 +245,8 @@ def emit_managed_object(inv: Invocation, ir: Path, obj: Path, env: dict[str, str
          "-verify-machineinstrs", str(mir), "-o", str(labelled)], env)
     run([*base, "-start-after=unpack-mi-bundles", "-verify-machineinstrs",
          "-filetype=obj", str(labelled), "-o", str(obj)], env)
+    if verifier := installed_verifier():
+        run_native_verifier(verifier, obj, "--verify-object-if-managed")
 
 
 def is_bitcode(path: str) -> bool:
@@ -295,8 +300,12 @@ def link_thin_lto(inv: Invocation, root: Path, inputs: list[Path], native: list[
     # Resolve weak, exported and native definitions with the actual link inputs.
     # Filter LLD's snapshots to the staged modules so linked libraries never
     # acquire adjacent temporary files. Stop the backend before native codegen.
+    prefix = "_" if darwin else ""
+    # These guards are referenced by qualification, after the ThinLTO
+    # optimizer has decided which definitions must survive.
+    retain = f"-Wl,-u,{prefix}llam_managed_native_enter,-u,{prefix}llam_managed_native_leave"
     run([llvm_tool(inv, "clang"), *staged, *native, *inv.link_flags, *native_link_flags(inv, triple),
-         "--ld-path=" + str(linker), f"-Wl,{save},--lto-emit-llvm",
+         retain, "--ld-path=" + str(linker), f"-Wl,{save},--lto-emit-llvm",
          "-Xlinker", "-mllvm", "-Xlinker", "-filter-save-modules=" + names,
          "-o", str(root / "thin-link")], env)
 
@@ -357,7 +366,8 @@ def compile_invocation(inv: Invocation) -> None:
         result = root / ("linked-image.exe" if "windows" in triple or "mingw" in triple else "linked-image")
         run([str(clang), *compiled, *native, *inv.link_flags, *platform_flags,
              "-o", str(result)], env)
-        report = seal_and_verify(result, objdump)
+        verifier = installed_verifier()
+        report = run_native_verifier(verifier, result, "--seal-and-verify") if verifier else seal_and_verify(result, objdump)
         require(inv.mode != "required" or report["managed_entries"] > 0, "no eligible managed entries")
         os.replace(result, inv.output)
 

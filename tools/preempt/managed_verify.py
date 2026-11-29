@@ -28,6 +28,7 @@ import argparse
 import hashlib
 from dataclasses import dataclass, field
 from functools import cache
+import os
 import json
 from pathlib import Path
 import re
@@ -1132,6 +1133,31 @@ def seal_and_verify(path: Path, objdump: Path) -> dict:
     return verify(path, objdump, code_cache=cache)
 
 
+def installed_verifier() -> Path | None:
+    configured = os.environ.get("LLAM_MANAGED_NATIVE_VERIFY")
+    if configured:
+        path = Path(configured)
+        require(path.is_file(), "LLAM_MANAGED_NATIVE_VERIFY is unavailable")
+        return path.resolve()
+    here = Path(__file__).resolve().parent
+    if here.parent.name.startswith("libexec"):
+        name = "llam-managed-verify.exe" if os.name == "nt" else "llam-managed-verify"
+        path = here.parent.parent / "bin" / name
+        if path.is_file():
+            return path
+    return None
+
+
+def run_native_verifier(verifier: Path, path: Path, *options: str) -> dict:
+    result = subprocess.run([str(verifier), *options, str(path)], text=True,
+                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+    require(result.returncode == 0, result.stderr.strip() or "native verification failed")
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError as error:
+        raise VerificationError("invalid native verifier report") from error
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
@@ -1142,7 +1168,10 @@ def main() -> int:
                         help="seal, sign Mach-O on macOS, and verify in one invocation")
     args = parser.parse_args()
     try:
-        if args.seal_and_verify:
+        if verifier := installed_verifier():
+            options = ["--seal-and-verify"] if args.seal_and_verify else ["--seal"] if args.seal else []
+            report = run_native_verifier(verifier, args.image, *options)
+        elif args.seal_and_verify:
             report = seal_and_verify(args.image, args.objdump)
         else:
             report = verify(args.image, args.objdump, seal=args.seal)
