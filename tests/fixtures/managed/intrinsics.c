@@ -40,10 +40,14 @@ typedef u32 v4u32 __attribute__((vector_size(16)));
 typedef u8 v4u8 __attribute__((vector_size(4)));
 typedef u8 v16u8 __attribute__((vector_size(16)));
 typedef signed char v8s8 __attribute__((vector_size(8)));
+typedef u8 v8u8 __attribute__((vector_size(8)));
+typedef unsigned short v8u16 __attribute__((vector_size(16)));
 void narrow(v4u8 *out, const v4u32 *in) { *out = __builtin_convertvector(*in, v4u8); }
 void invert(v16u8 *out, const v16u8 *in) { *out = ~*in; }
 void shift_left(v16u8 *out, const v16u8 *in) { *out = *in << 3U; }
 void shift_by_lane(v4u32 *out, const v4u32 *in, v4u32 shifts) { *out = *in << (shifts & 31U); }
+void wide_shift(v8u16 *out, const v8u8 *in) { *out = __builtin_convertvector(*in, v8u16) << 3U; }
+v4u32 insert_lane(v4u32 a, v4u32 b) { a[1] = b[1]; return a; }
 void negative_mask(v8s8 *out, const v8s8 *in) { *out = *in < (v8s8){0}; }
 void reverse(v16u8 *out, const v16u8 *in) {
     *out = __builtin_shufflevector(*in, *in, 15, 14, 13, 12, 11, 10, 9, 8,

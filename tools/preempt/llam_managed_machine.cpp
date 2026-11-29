@@ -184,6 +184,7 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "CMLTv(8i8|16i8|4i16|8i16|2i32|4i32|2i64)rz|"
         "SHLv(8i8|16i8|4i16|8i16|2i32|4i32|2i64)_shift|"
         "(USHL|SSHL)v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)|"
+        "(USHLL|SSHLL)(v|v2)(8i8|16i8|4i16|8i16|2i32|4i32)_shift|"
         "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN)v(2f32|4f32|2f64)|"
         "(CNT|NOT)v(8i8|16i8)|(REV16|REV32|REV64)v(8i8|16i8|4i16|8i16|2i32|4i32)|"
         "(XTN|SQXTN|UQXTN|SQXTUN)(v|v2)(8i8|16i8|4i16|8i16|2i32|4i32)|"
