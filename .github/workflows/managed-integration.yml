@@ -124,10 +124,15 @@ jobs:
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
         with:
           msystem: UCRT64
+          update: true
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-lld
+            mingw-w64-ucrt-x86_64-llvm
+            mingw-w64-ucrt-x86_64-python
       - name: Build and exercise native Windows async and I/O
         shell: msys2 {0}
         run: |
@@ -139,3 +144,23 @@ jobs:
             test_windows_handle_io test_windows_runtime_smoke test_windows_policy
           ctest --test-dir build/windows-native --output-on-failure --no-tests=error \
             -R '^test_(managed_windows_registered|windows_(join_internal|iocp_io|handle_io|runtime_smoke|policy))$'
+      - name: Produce and admit a managed PE image on Windows
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          build=build/windows-native
+          cmake -S . -B "$build" -DCMAKE_CXX_COMPILER=clang++ -DLLAM_MANAGED_TOOLING=required \
+            -DLLVM_DIR="$(cygpath -am /ucrt64/lib/cmake/llvm)"
+          cmake --build "$build" --parallel 4 --target \
+            llam_managed_pass llam_managed_verify test_managed_windows_compiler
+          export LLAM_LLVM_BIN="$(cygpath -am /ucrt64/bin)"
+          export LLAM_MANAGED_PLUGIN="$(cygpath -am "$build/llam_managed_pass.dll")"
+          export LLAM_MANAGED_NATIVE_VERIFY="$(cygpath -am "$build/llam-managed-verify.exe")"
+          python -B tools/preempt/managed_driver.py --target=x86_64-w64-windows-gnu \
+            -c tests/fixtures/managed/image_library.c -o "$build/managed-cpu.obj"
+          MSYS2_ARG_CONV_EXCL='*' lld-link /dll /noentry /debug /opt:noicf /machine:x64 \
+            "/out:$build/managed-cpu.dll" /export:managed_image_cpu_task \
+            /export:managed_image_cpu_observer /export:managed_image_leaf \
+            "$build/managed-cpu.obj" "$build/libllam_runtime_shared.dll.a"
+          "$LLAM_MANAGED_NATIVE_VERIFY" --seal-and-verify "$build/managed-cpu.dll"
+          "$build/test_managed_windows_compiler.exe" "$(cygpath -am "$build/managed-cpu.dll")"

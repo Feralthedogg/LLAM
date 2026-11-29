@@ -143,11 +143,14 @@ def read_package(archive_path: Path, package_root: str) -> dict[str, bytes]:
         return contents
 
 
-def prepare_managed_plugin_fixture(root: Path) -> bytes:
+def prepare_managed_tools_fixture(root: Path) -> bytes:
     plugin = root / "build-managed/llam_managed_pass.so"
     plugin.parent.mkdir()
     plugin.write_bytes(b"fixture managed plugin")
     plugin.with_name(plugin.name + ".llvm-version").write_text("23.1.2\n", encoding="ascii")
+    verifier = plugin.with_name("llam-managed-verify")
+    verifier.write_bytes(b"#!/bin/sh\nprintf 'managed verifier fixture\\n'\n")
+    verifier.chmod(0o755)
     return plugin.read_bytes()
 
 
@@ -158,6 +161,8 @@ def check_managed_package(root: Path, target: str, archive: Path, contents: dict
         raise AssertionError("archive omitted the managed producer or its LLVM version")
     if "libexec/llam/managed_runtime_contracts.def" not in contents:
         raise AssertionError("archive omitted the runtime ABI contracts")
+    if "bin/llam-managed-verify" not in contents:
+        raise AssertionError("archive omitted the native verifier")
     unpacked = root / "unpacked"
     unpacked.mkdir()
     subprocess.run(["tar", "-xf", str(archive), "-C", str(unpacked)], check=True)
@@ -169,6 +174,9 @@ def check_managed_package(root: Path, target: str, archive: Path, contents: dict
                             check=True, capture_output=True, text=True)
     if "usage: llam-managed-clang" not in driver.stdout:
         raise AssertionError("installed managed driver did not find its verifier")
+    verifier = subprocess.check_output([str(prefix / "bin/llam-managed-verify"), "--help"], text=True)
+    if verifier != "managed verifier fixture\n":
+        raise AssertionError("installed native verifier did not run from the relocated archive")
 
 
 def main() -> int:
@@ -194,7 +202,7 @@ def main() -> int:
         auto_root = Path(temporary) / "auto-root"
         auto_root.mkdir()
         make_fixture(auto_root, with_plugin=linux_x64)
-        managed_plugin = prepare_managed_plugin_fixture(auto_root)
+        managed_plugin = prepare_managed_tools_fixture(auto_root)
         auto_archive = package(auto_root, target, "auto", "ci-auto")
         auto_contents = read_package(auto_archive, f"llam-ci-auto-{target}")
         check_managed_package(auto_root, target, auto_archive, auto_contents, managed_plugin)

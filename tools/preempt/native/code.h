@@ -62,12 +62,15 @@ struct TextSpan {
 
 using Instructions = llvm::DenseMap<uint64_t, Instruction>;
 using NativeEntries = std::map<uint64_t, const llam_llpm2_entry_t *>;
+using BodyCalls = llvm::DenseMap<uint64_t, bool>;
 
 Instructions decodeSections(const Image &image, ArrayRef<TextSpan> spans);
 Instructions decodeObjectSection(const Image &image, const llvm::object::SectionRef &section,
                                  StringRef bytes, uint64_t address);
 const Instruction &at(const Instructions &code, uint64_t pc);
 void checkOrdinary(const Instruction &instruction, const llam_llpm2_entry_t &entry, uint64_t pc);
+const Instruction &checkCallInstruction(const Instructions &code, const llam_llpm2_call_t &call);
+uint64_t verifyManagedBody(const EntryView &view, const Instructions &code, const BodyCalls &calls);
 void checkThunk(const Image &image, const EntryView &view, const Instructions &code);
 uint64_t verifyCode(const Image &image, ArrayRef<EntryView> entries);
 std::optional<uint64_t> displaced(uint64_t base, int64_t delta);

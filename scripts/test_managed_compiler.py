@@ -118,6 +118,12 @@ class ManagedCompilerTests(unittest.TestCase):
         self.assertEqual(report["object_sha256"], hashlib.sha256(obj.read_bytes()).hexdigest())
         self.assertEqual(report["unresolved_symbols"], 1)
         self.assertTrue(report["requires_link_verification"])
+        wrapper = subprocess.check_output([sys.executable, str(ROOT / "tools/preempt/managed_verify.py"),
+                                           str(obj), "--objdump", str(self.llvm / "llvm-objdump"),
+                                           "--verify-object"],
+                                          env=dict(os.environ, LLAM_MANAGED_NATIVE_VERIFY=str(OPTIONS.native_verifier)),
+                                          text=True, timeout=20)
+        self.assertEqual(json.loads(wrapper), report)
         refused = subprocess.run([str(OPTIONS.native_verifier), str(obj)], capture_output=True, text=True, timeout=20)
         self.assertNotEqual(refused.returncode, 0)
         self.assertIn("linked image", refused.stderr)

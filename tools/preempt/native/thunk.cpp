@@ -252,13 +252,17 @@ static const llam_llpm2_entry_t &verifyDirectCall(const llam_llpm2_entry_t &entr
     return callee;
 }
 
-static DenseMap<uint64_t, bool> verifyCalls(const EntryView &view, const Instructions &code,
-                                         const NativeEntries &entries) {
-    DenseMap<uint64_t, bool> bodyCalls;
+const Instruction &checkCallInstruction(const Instructions &code, const llam_llpm2_call_t &call) {
+    const auto &inst = at(code, call.site);
+    require(inst.flow == Flow::Call && inst.size == call.continuation - call.site,
+            "call boundary changed after certification");
+    return inst;
+}
+
+static BodyCalls verifyCalls(const EntryView &view, const Instructions &code, const NativeEntries &entries) {
+    BodyCalls bodyCalls;
     for (const auto &call : view.calls) {
-        const auto &inst = at(code, call.site);
-        require(inst.flow == Flow::Call && inst.size == call.continuation - call.site,
-                "call boundary changed after certification");
+        const auto &inst = checkCallInstruction(code, call);
         if (call.flags & (Guards | LLAM_LLPM2_CALL_RUNTIME_BODY | LLAM_LLPM2_CALL_FOREIGN_BODY)) continue;
         const auto &callee = verifyDirectCall(view.entry, call, inst, entries);
         if (!(call.flags & LLAM_LLPM2_CALL_NATIVE_THUNK))
@@ -292,8 +296,7 @@ static void verifyInstruction(const llam_llpm2_entry_t &entry, const Instruction
     }
 }
 
-static uint64_t verifyManagedBody(const EntryView &view, const Instructions &code,
-                                  const DenseMap<uint64_t, bool> &calls) {
+uint64_t verifyManagedBody(const EntryView &view, const Instructions &code, const BodyCalls &calls) {
     const auto &entry = view.entry;
     if (!entry.execution_class) return 0;
     size_t row = 0, callsSeen = 0;

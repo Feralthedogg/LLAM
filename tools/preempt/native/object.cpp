@@ -253,24 +253,22 @@ static std::vector<Record> readObjectRecords(const Image &image, ObjectLayout &l
 }
 
 static uint64_t precheckObjectEntry(const EntryView &view, const Instructions &code) {
-    uint64_t safe = 0;
     for (const auto &range : view.ranges) {
         for (uint64_t pc = range.begin; pc < range.end;) {
             const auto &inst = at(code, pc);
             require(inst.size <= range.end - pc, "object witness ends inside an instruction");
-            if (range.kind == LLAM_LLPM2_SAFE) {
-                checkOrdinary(inst, view.entry, pc);
-                ++safe;
-            }
             pc += inst.size;
         }
     }
+    BodyCalls bodyCalls;
     for (const auto &call : view.calls) {
-        const auto &inst = at(code, call.site);
-        require(inst.flow == Flow::Call && inst.size == call.continuation - call.site,
-                "object call witness is not an instruction boundary");
+        (void)checkCallInstruction(code, call);
+        // The linker decides the callee and its noreturn contract. Validate
+        // intra-body flow now and leave that terminal call proof to the seal.
+        if (call.site >= view.entry.code_begin && call.site < view.entry.code_end)
+            bodyCalls.try_emplace(call.site, true);
     }
-    return safe;
+    return verifyManagedBody(view, code, bodyCalls);
 }
 
 json::Object verifyObject(StringRef path, bool optional) {

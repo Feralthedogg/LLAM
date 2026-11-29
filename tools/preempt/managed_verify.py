@@ -25,22 +25,9 @@ policy and the final loader build identity. Unknown instructions fail closed.
 from __future__ import annotations
 
 import argparse
-import hashlib
-from dataclasses import dataclass, field
-from functools import cache
 import os
-import json
 from pathlib import Path
-import re
-import struct
-import subprocess
 import sys
-
-MAGIC = 0x4D504C4C
-PROFILE = 0x4C4C414D17010001
-MAX_RECORD_BYTES = 8 * 1024 * 1024
-MAX_SECTIONS = 4096
-MASK64 = (1 << 64) - 1
 
 
 class VerificationError(ValueError):
@@ -50,6 +37,62 @@ class VerificationError(ValueError):
 def require(condition: bool, message: str) -> None:
     if not condition:
         raise VerificationError(message)
+
+
+def installed_verifier() -> Path | None:
+    configured = os.environ.get("LLAM_MANAGED_NATIVE_VERIFY")
+    if configured:
+        path = Path(configured)
+        require(path.is_file(), "LLAM_MANAGED_NATIVE_VERIFY is unavailable")
+        return path.resolve()
+    here = Path(__file__).resolve().parent
+    if here.parent.name.startswith("libexec"):
+        name = "llam-managed-verify.exe" if os.name == "nt" else "llam-managed-verify"
+        path = here.parent.parent / "bin" / name
+        if path.is_file():
+            return path
+    return None
+
+
+def cli_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("image", type=Path)
+    parser.add_argument("--objdump", type=Path, required=True)
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--seal", dest="action", action="store_const", const="--seal")
+    action.add_argument("--seal-and-verify", dest="action", action="store_const", const="--seal-and-verify",
+                        help="seal, sign Mach-O on macOS, and verify in one invocation")
+    action.add_argument("--verify-object", dest="action", action="store_const", const="--verify-object",
+                        help="preverify a relocatable object with the native verifier")
+    return parser
+
+
+if __name__ == "__main__":
+    parser = cli_parser()
+    cli = parser.parse_args()
+    try:
+        if native := installed_verifier():
+            options = [cli.action] if cli.action else []
+            os.execv(native, [str(native), *options, str(cli.image)])
+        require(cli.action != "--verify-object", "object verification requires llam-managed-verify")
+    except (VerificationError, OSError) as error:
+        parser.exit(1, f"llam-managed-verify: {error}\n")
+
+# The native CLI exits above. Imports below belong to the reference verifier,
+# which remains available to SDK consumers that import the Python module.
+import hashlib
+from dataclasses import dataclass, field
+from functools import cache
+import json
+import re
+import struct
+import subprocess
+
+MAGIC = 0x4D504C4C
+PROFILE = 0x4C4C414D17010001
+MAX_RECORD_BYTES = 8 * 1024 * 1024
+MAX_SECTIONS = 4096
+MASK64 = (1 << 64) - 1
 
 
 def unpack(data: bytes, offset: int, fmt: str) -> tuple:
@@ -1133,21 +1176,6 @@ def seal_and_verify(path: Path, objdump: Path) -> dict:
     return verify(path, objdump, code_cache=cache)
 
 
-def installed_verifier() -> Path | None:
-    configured = os.environ.get("LLAM_MANAGED_NATIVE_VERIFY")
-    if configured:
-        path = Path(configured)
-        require(path.is_file(), "LLAM_MANAGED_NATIVE_VERIFY is unavailable")
-        return path.resolve()
-    here = Path(__file__).resolve().parent
-    if here.parent.name.startswith("libexec"):
-        name = "llam-managed-verify.exe" if os.name == "nt" else "llam-managed-verify"
-        path = here.parent.parent / "bin" / name
-        if path.is_file():
-            return path
-    return None
-
-
 def run_native_verifier(verifier: Path, path: Path, *options: str) -> dict:
     result = subprocess.run([str(verifier), *options, str(path)], text=True,
                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
@@ -1158,23 +1186,12 @@ def run_native_verifier(verifier: Path, path: Path, *options: str) -> dict:
         raise VerificationError("invalid native verifier report") from error
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("image", type=Path)
-    parser.add_argument("--objdump", type=Path, required=True)
-    action = parser.add_mutually_exclusive_group()
-    action.add_argument("--seal", action="store_true")
-    action.add_argument("--seal-and-verify", action="store_true",
-                        help="seal, sign Mach-O on macOS, and verify in one invocation")
-    args = parser.parse_args()
+def main(args: argparse.Namespace, parser: argparse.ArgumentParser) -> int:
     try:
-        if verifier := installed_verifier():
-            options = ["--seal-and-verify"] if args.seal_and_verify else ["--seal"] if args.seal else []
-            report = run_native_verifier(verifier, args.image, *options)
-        elif args.seal_and_verify:
+        if args.action == "--seal-and-verify":
             report = seal_and_verify(args.image, args.objdump)
         else:
-            report = verify(args.image, args.objdump, seal=args.seal)
+            report = verify(args.image, args.objdump, seal=args.action == "--seal")
         print(json.dumps(report, sort_keys=True))
         return 0
     except (VerificationError, OSError, UnicodeError, struct.error, subprocess.SubprocessError) as error:
@@ -1182,4 +1199,4 @@ def main() -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    raise SystemExit(main(cli, parser))
