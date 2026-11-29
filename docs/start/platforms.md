@@ -40,13 +40,12 @@ matrix is separate from the runtime/backend matrix above:
 | Linux ARM64 | Native ARM64 Linux kernel/container execution; signal mailbox, LLPM2 ELF image admission, ordinary C and registered M/P tests. |
 | Linux x86-64 | Native Linux x86-64 CI covers signal frames, register/error/mask preservation, registered Ms/Ps, affine lifetime and dynamic P cases. Explicit two-P/one-CPU oversubscription tests are separate from hardware/performance qualification; wider ISA state still requires its native probe. |
 | Windows x86-64 / MinGW | Native Windows CI builds the LLVM 23.1 managed producer and verifier with MSYS2 UCRT64 and exercises LLPM2 PE admission through `llam_runtime_create`. Windows tests also cover registered Ms/Ps, native FLS destruction/refill and shutdown. The MSVC profile covers the ordinary runtime and IOCP. |
-| macOS x86-64 | The ordinary Intel runtime passes native CI. The experimental Mach asynchronous adapter requires explicit enablement and is not qualified by that CI; Rosetta is rejected as a native profile. |
+| macOS x86-64 | Native Intel CI admits compiler-generated Mach-O, interrupts and restores poll-free tasks, and verifies exact results and drain. The worker probe requires a supported FP/AVX and mitigation state. Rosetta cannot satisfy this native profile. |
 
-Qualified Linux, macOS ARM64 and MinGW builds compile the native backend by
-default. `LLAM_EXPERIMENTAL_ASYNC_PREEMPT=OFF` disables it; explicit `ON` also
-builds the experimental Intel macOS adapter. Compilation is not a
-successful runtime probe or a release/performance qualification. Unknown ISA,
-mitigation, TLS, signal or context state is refused before capture.
+Linux x86-64 and ARM64, macOS Intel and ARM64, and MinGW x86-64 builds include
+the native backend by default. `LLAM_EXPERIMENTAL_ASYNC_PREEMPT=OFF` disables
+it. Each runtime still probes its native workers. Unknown ISA, mitigation,
+TLS, signal or context state is refused before capture.
 
 ARM64 native CI uses macOS 26 and its SDK so the Mach SME state query is
 available. Older SDKs that omit `ARM_SME_STATE`, or hosts whose extended state
@@ -69,9 +68,7 @@ an active or unknown protection status is refused without disabling protection.
 
 The default constructors require a qualified asynchronous profile and reject
 unsupported profiles. Explicit `*_compat` constructors retain boundary/safepoint
-preemption. Intel macOS and MSVC builds compile no native backend by default, so
-`llam_runtime_create()` and `llam_runtime_init()` fail with `ENOTSUP` there; use the
-`*_compat` constructors on those builds. The expert Windows
+preemption. The MSVC build uses the `*_compat` constructors. The expert Windows
 caller-certified-range API remains available with its separate process-wide
 fail-fast acknowledgement; it does not qualify arbitrary C or JIT mappings.
 See the [managed C guide](../guides/managed-c.md) and

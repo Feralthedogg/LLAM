@@ -55,7 +55,7 @@ Invoke-WebRequest "https://github.com/Feralthedogg/LLAM/releases/download/v3.0.0
 | `CMAKE_INSTALL_PREFIX` | path | Install destination used by `cmake --install`. |
 | `CMAKE_OSX_ARCHITECTURES` | one architecture | Select macOS architecture. Universal macOS builds are not supported yet. |
 | `LLAM_ENABLE_WINDOWS_BACKEND` | `ON`, `OFF` | Enables the native Windows backend. Defaults to `ON`, and native Windows builds require it. |
-| `LLAM_EXPERIMENTAL_ASYNC_PREEMPT` | `ON`, `OFF` | Build native asynchronous preemption backends. Defaults to `ON` on Linux x86_64 and aarch64, macOS arm64, and Windows x86_64 with MinGW. Explicit `ON` also builds experimental adapters such as Intel macOS. In a build without a backend, `llam_runtime_create()` and `llam_runtime_init()` fail with `ENOTSUP` and the `*_compat` constructors still work. |
+| `LLAM_EXPERIMENTAL_ASYNC_PREEMPT` | `ON`, `OFF` | Build native asynchronous preemption backends. Defaults to `ON` on Linux and macOS x86_64/AArch64, and Windows x86_64 with MinGW. Hosts must pass the runtime's native probe. Builds without a backend expose the `*_compat` constructors for boundary/safepoint preemption. |
 | `LLAM_MANAGED_TOOLING` | `off`, `auto`, `required` | Build the LLVM 23.1.2 managed C tooling. Defaults to `off`. See [Managed C](../../guides/managed-c.md). |
 | `LLAM_PREEMPT_TOOLING` | `off`, `auto`, `required` | Build the optional compiler metadata tooling. Defaults to `off`. See [Preemption metadata](../../guides/preempt-metadata.md). |
 | `LLAM_WINDOWS_ASYNC_SCHEDULER_ORACLE` | `ON`, `OFF` | Build the test-only Windows x64 native scheduler async-restore oracle. Defaults to `OFF`. |

@@ -41,14 +41,14 @@ endif()
 option(LLAM_ENABLE_WINDOWS_BACKEND "Enable the native Windows 10/11 backend when building on Windows" ON)
 set(LLAM_NATIVE_ASYNC_DEFAULT OFF)
 if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|aarch64|arm64") OR
-   (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" AND
-    (NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES MATCHES "^(aarch64|arm64)$")) OR
+   (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|x86_64|amd64" AND
+    (NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES MATCHES "^(aarch64|arm64|x86_64|amd64)$")) OR
    (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64" AND
     CMAKE_C_COMPILER_ID STREQUAL "GNU"))
     set(LLAM_NATIVE_ASYNC_DEFAULT ON)
 endif()
 option(LLAM_EXPERIMENTAL_ASYNC_PREEMPT
-    "Build native async backends; explicit ON also enables experimental platform adapters" ${LLAM_NATIVE_ASYNC_DEFAULT})
+    "Build native async backends on supported targets" ${LLAM_NATIVE_ASYNC_DEFAULT})
 set(LLAM_MANAGED_TOOLING "off" CACHE STRING "Build LLVM 23.1 managed C tooling (off, auto, required)")
 set_property(CACHE LLAM_MANAGED_TOOLING PROPERTY STRINGS off auto required)
 if(NOT LLAM_MANAGED_TOOLING MATCHES "^(off|auto|required)$")
@@ -544,8 +544,7 @@ if(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
         )
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND
            LLAM_TARGET_PROCESSOR MATCHES "x86_64|amd64")
-        # Explicit experimental build only; native Intel qualification remains
-        # separate from compilation or execution under Rosetta.
+        # The native Intel adapter qualifies each worker before admitting tasks.
         add_compile_definitions(LLAM_EXPERIMENTAL_ASYNC_PREEMPT=1)
         list(APPEND LLAM_RUNTIME_SOURCES
             src/core/context/async_context_darwin_x86_64.c

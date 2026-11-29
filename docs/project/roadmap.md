@@ -57,11 +57,11 @@ The [ABI contract](../reference/abi/index.md),
 Cancellation and drain timeouts preserve the documented ownership of outstanding
 work and its memory. Requested preemption quanta are not hard scheduling deadlines.
 
-Standard release archives contain the runtime SDK. The LLVM 23.1.2 managed producer
-is built separately; the [managed C guide](../guides/managed-c.md) describes its
-requirements. Runtime/backend support and native asynchronous qualification are
-separate matrices. In particular, ordinary MSVC and Intel macOS builds do not
-establish a qualified asynchronous profile.
+Standard release archives contain the runtime SDK. The Linux release workflow
+also builds the LLVM 23.1.2 managed producer and verifier. The
+[managed C guide](../guides/managed-c.md) describes the tooling requirements.
+The [platform matrix](../start/platforms.md) records the native qualification
+for each runtime backend, including the compatibility-only MSVC build.
 
 ## Milestones
 
@@ -95,8 +95,8 @@ compatible option prefixes, and the existing handle and lifetime rules.
 - Broaden concurrent multi-runtime verification, including shared signal/fault-hook
   lifetimes and proof that stopping one runtime leaves its peers operational.
 - Verify the matching producer, admitted image, runtime, and relocated installed SDK
-  on each claimed managed profile. Native Windows LLVM installation, MSVC asynchronous
-  execution, and Intel macOS asynchronous qualification remain separate work items.
+  on each managed profile. The MSVC asynchronous backend and Intel-hosted LLVM
+  producer distribution remain open.
 - Keep requested/effective policy and refusal reasons observable. Unknown native state
   must be refused before capture; compatibility execution remains an explicit choice.
 

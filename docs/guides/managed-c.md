@@ -63,9 +63,8 @@ unloading task libraries.
 
 Installing the standard runtime SDK and linking with a normal compiler does not
 perform these compiler steps. Build the matching managed producer as described
-below. Consult the [profile matrix](../start/platforms.md): ordinary MSVC and Intel
-macOS builds have no native asynchronous backend by default, even when LLAM is
-loaded as a shared library.
+below. The [profile matrix](../start/platforms.md) lists the native worker probes
+for each backend. MSVC builds use the compatibility constructors.
 
 Use `llam_runtime_preempt_info_ex()` from host code to inspect requested/effective
 policy, the reason, and `RUNNING`/`COMMITTED` state. A pending startup probe is not an

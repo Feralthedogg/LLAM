@@ -319,6 +319,15 @@ static bool local_rejects_closing_binding(void) {
  * parent stack whose children might still own a loan. */
 void execution_fixture_abort(unsigned line) {
     fprintf(stderr, "managed local executor fixture failed at line %u\n", line);
+#if LLAM_ASYNC_CONTEXT_SHARED
+    llam_async_shared_stats_t stats;
+    llam_worker_t *worker = g_llam_tls_worker;
+    if (worker != NULL && llam_async_shared_worker_stats(worker, &stats)) {
+        fprintf(stderr, "managed local executor: requests=%llu captures=%llu restores=%llu execution_debt=%llu\n",
+                (unsigned long long)stats.requests, (unsigned long long)stats.captures,
+                (unsigned long long)stats.restores, (unsigned long long)stats.execution_debt);
+    }
+#endif
     _Exit(125);
 }
 

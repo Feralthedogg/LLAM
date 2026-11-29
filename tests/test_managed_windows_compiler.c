@@ -67,6 +67,16 @@ static DWORD WINAPI observe_quantum(void *argument) {
     return 0U;
 }
 
+static void report_native_profile(void) {
+    int saved_errno = errno;
+    PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY policy = {0};
+    BOOL have_policy = GetProcessMitigationPolicy(GetCurrentProcess(), ProcessUserShadowStackPolicy,
+                                                  &policy, sizeof(policy));
+    fprintf(stderr, "Windows managed profile: xstate=%" PRIx64 " mitigation_query=%d policy=%lx\n",
+            (uint64_t)GetEnabledXStateFeatures(), (int)have_policy, (unsigned long)policy.Flags);
+    errno = saved_errno;
+}
+
 int main(int argc, char **argv) {
     llam_runtime_t *runtime = NULL;
     llam_runtime_opts_t options;
@@ -113,7 +123,9 @@ int main(int argc, char **argv) {
     if (affine || automatic) {
         CHECK(llam_runtime_create_managed(&options, sizeof(options), &preemption, sizeof(preemption), &runtime) == 0);
     } else {
-        CHECK(llam_runtime_create(&options, sizeof(options), &runtime) == 0);
+        int created = llam_runtime_create(&options, sizeof(options), &runtime);
+        if (created != 0) report_native_profile();
+        CHECK(created == 0);
     }
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0);
     CHECK(info.registered_modules != 0U && info.registered_entries >= 3U &&

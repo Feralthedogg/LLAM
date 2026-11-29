@@ -311,7 +311,7 @@ ifneq ($(filter x86_64 aarch64 arm64,$(UNAME_M)),)
 LLAM_EXPERIMENTAL_ASYNC_PREEMPT := 1
 endif
 else ifeq ($(HOST_PLATFORM),darwin)
-ifneq ($(filter arm64 aarch64,$(UNAME_M)),)
+ifneq ($(filter arm64 aarch64 x86_64,$(UNAME_M)),)
 LLAM_EXPERIMENTAL_ASYNC_PREEMPT := 1
 endif
 endif
