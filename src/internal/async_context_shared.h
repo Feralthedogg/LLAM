@@ -88,6 +88,9 @@ void llam_async_shared_task_destroy(llam_task_t *task);
 bool llam_async_shared_task_quiescent(const llam_task_t *task);
 void llam_async_shared_switch_scheduler_to_task(llam_ctx_t *scheduler,
                                                  llam_task_t *task, int scheduler_errno);
+#if LLAM_ASYNC_CONTEXT_SIGNAL
+void llam_async_shared_rebind_scheduler_run(llam_worker_t *worker);
+#endif
 #if LLAM_PLATFORM_DARWIN
 int llam_async_shared_block_native_signals(llam_worker_t *worker, sigset_t *previous);
 void llam_async_shared_rearm_native_signals(llam_worker_t *worker);

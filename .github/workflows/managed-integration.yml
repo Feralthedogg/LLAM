@@ -78,11 +78,12 @@ jobs:
           cmake --build build/managed-integration --parallel 4 --target \
             llam_managed_verify llam_managed_pass llam_runtime llam_runtime_shared \
             llam_preempt_metadata_inspect test_managed_async_compiler test_managed_foreign_internal \
-            test_managed_linux_compiler test_preempt_metadata_v2 demo stress bench server server_lossless server_flood
+            test_managed_linux_compiler test_preempt_metadata_v2 test_execution_controls \
+            demo stress bench server server_lossless server_flood
       - name: Verify the managed profile
         run: |
           ctest --test-dir build/managed-integration --output-on-failure --timeout 90 \
-            --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler|linux_compiler)|preempt_metadata_v2)$'
+            --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler|linux_compiler)|preempt_metadata_v2|local_executor_native)$'
 
       - uses: actions/checkout@v6
         id: cavo

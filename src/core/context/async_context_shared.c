@@ -1310,6 +1310,24 @@ static bool llam_shared_portable_task(const llam_task_t *task) {
         task->managed_execution_class == LLAM_MANAGED_EXECUTION_PORTABLE;
 }
 
+#if LLAM_ASYNC_CONTEXT_SIGNAL
+void llam_async_shared_rebind_scheduler_run(llam_worker_t *worker) {
+    llam_shared_control_t *control = llam_shared_worker_control(worker);
+    if (control == NULL || !control->native_enabled) return;
+    llam_async_signal_binding_t *binding = control->native_binding;
+    uint64_t run = atomic_load_explicit(&worker->run_generation, memory_order_acquire);
+    if (worker != g_llam_tls_worker || control->scheduler != g_llam_tls_scheduler_ctx ||
+        binding == NULL || run == 0U ||
+        atomic_load_explicit(&worker->preempt_disable_depth, memory_order_acquire) != 1U ||
+        atomic_load_explicit(&binding->scheduler_run, memory_order_relaxed) == 0U) llam_shared_uncertain();
+
+    /* Foreign return renewed the execution tuple on this M. The saved
+     * scheduler frame, mask and errno still belong to the same activation.
+     * Publish its new generation before the caller reopens capture admission. */
+    atomic_store_explicit(&binding->scheduler_run, run, memory_order_release);
+}
+#endif
+
 static __attribute__((noinline)) void llam_shared_before_dispatch(llam_shared_control_t *control,
                                          llam_shared_capsule_t *capsule,
                                          int scheduler_errno, bool portable_mask) {

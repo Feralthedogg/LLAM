@@ -32,6 +32,9 @@ json::Object verifyObject(StringRef path, bool optional);
 static void replaceImage(StringRef path, StringRef bytes) {
     auto permissions = sys::fs::getPermissions(path);
     require(bool(permissions), "cannot read image permissions");
+#if defined(_WIN32)
+    require((*permissions & sys::fs::all_write) != 0, "cannot seal a read-only image");
+#endif
     auto file = checked(sys::fs::TempFile::create(Twine(path) + ".llpm-%%%%%%%%", *permissions));
     try {
         {
@@ -44,8 +47,10 @@ static void replaceImage(StringRef path, StringRef bytes) {
                 throw std::runtime_error(message);
             }
         }
+#if !defined(_WIN32)
         const auto mode = sys::fs::setPermissions(file.TmpName, *permissions);
-        require(!mode, "cannot preserve image permissions");
+        require(!mode, Twine("cannot preserve image permissions: ") + mode.message());
+#endif
         checked(file.keep(path));
     } catch (...) {
         consumeError(file.discard());
@@ -53,16 +58,15 @@ static void replaceImage(StringRef path, StringRef bytes) {
     }
 }
 
-static json::Object run(StringRef path, bool seal) {
+static json::Object inspectImage(StringRef path, std::string *stagedSeal) {
     const Image image = readImage(path, false);
     const uint64_t identity = image.identity();
-    const auto records = readRecords(image, seal, identity);
+    const auto records = readRecords(image, stagedSeal != nullptr, identity);
     const auto entries = orderedEntries(records);
     const auto safe = verifyCode(image, entries);
-    if (seal) {
-        auto bytes = image.bytes().str();
-        sealRecords(image, records, identity, bytes);
-        replaceImage(path, bytes);
+    if (stagedSeal) {
+        *stagedSeal = image.bytes().str();
+        sealRecords(image, records, identity, *stagedSeal);
     }
     return json::Object{{"format", image.formatName()}, {"architecture", image.arch},
             {"build_id", hexBytes(image.buildId)},
@@ -70,6 +74,14 @@ static json::Object run(StringRef path, bool seal) {
             {"records", int64_t(records.size())}, {"entries", int64_t(entries.size())},
             {"managed_entries", int64_t(llvm::count_if(entries, [](const EntryView &v) { return v.entry.execution_class != 0; }))},
             {"safe_instructions", int64_t(safe)}};
+}
+
+static json::Object run(StringRef path, bool seal) {
+    std::string stagedSeal;
+    auto report = inspectImage(path, seal ? &stagedSeal : nullptr);
+    // Release the source image's mapping before replacing it on Windows.
+    if (seal) replaceImage(path, stagedSeal);
+    return report;
 }
 
 static json::Object sealAndVerify(StringRef path) {
