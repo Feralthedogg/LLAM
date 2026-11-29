@@ -86,8 +86,8 @@ def repin_sdk(cavo: Path, llam: Path, llvm: Path, ref: str) -> str:
     source.write_text(update_sdk_sources(text, llam), encoding="utf-8")
     host = cavo / "compiler/runtime/host.c"
     host_text = replace_once(host.read_text(encoding="utf-8"),
-                             r'^(#if LLAM_ABI_VERSION_MAJOR != 2 \|\| LLAM_ABI_VERSION_MINOR) != 6$',
-                             r'\1 < 6')
+                             r'^(#if LLAM_ABI_VERSION_MAJOR != 2 \|\| LLAM_ABI_VERSION_MINOR) != ([46])$',
+                             r'\1 < \2')
     host.write_text(host_text, encoding="utf-8")
     return revision
 

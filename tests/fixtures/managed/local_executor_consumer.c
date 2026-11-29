@@ -27,7 +27,10 @@
     fprintf(stderr, "local SDK:%d: %s\n", __LINE__, #condition); _Exit(1); } } while (0)
 
 void fixture_local_root(void *argument);
-void execution_fixture_abort(void) { _Exit(125); }
+void execution_fixture_abort(unsigned line) {
+    fprintf(stderr, "managed local executor fixture failed at line %u\n", line);
+    _Exit(125);
+}
 
 static void *native_identity(void *argument) {
     (void)argument;

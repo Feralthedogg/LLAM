@@ -27,6 +27,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <optional>
 
 namespace llam::verify {
 
@@ -204,6 +205,7 @@ using ElfSection = ELF64LE::Shdr;
 
 struct ElfMappings {
     std::vector<Region> loads, tls, relro;
+    std::optional<Region> dynamic;
 };
 
 static ElfMappings readElfMappings(Image &image, const Elf &elf) {
@@ -216,14 +218,18 @@ static ElfMappings readElfMappings(Image &image, const Elf &elf) {
             mappings.relro.push_back({{}, p.p_vaddr, 0, p.p_memsz, 0, false, false});
             continue;
         }
-        if (p.p_type != ELF::PT_LOAD && p.p_type != ELF::PT_TLS) continue;
+        if (p.p_type != ELF::PT_LOAD && p.p_type != ELF::PT_TLS && p.p_type != ELF::PT_DYNAMIC) continue;
         require(p.p_filesz <= p.p_memsz, "invalid ELF loader mapping");
         (void)address_add(p.p_vaddr, p.p_memsz);
         (void)slice(image.bytes(), p.p_offset, p.p_filesz);
         const bool exec = p.p_flags & ELF::PF_X, writable = p.p_flags & ELF::PF_W;
         Region region{{}, p.p_vaddr, p.p_offset, p.p_memsz, p.p_filesz, exec, writable,
                       bool(p.p_flags & ELF::PF_R)};
-        if (p.p_type == ELF::PT_TLS) {
+        if (p.p_type == ELF::PT_DYNAMIC) {
+            require(!mappings.dynamic && p.p_filesz && p.p_filesz == p.p_memsz && !exec,
+                    "invalid ELF dynamic loader mapping");
+            mappings.dynamic = region;
+        } else if (p.p_type == ELF::PT_TLS) {
             mappings.tls.push_back(region);
         } else if (p.p_memsz) {
             require(!exec || (!writable && region.relro && p.p_filesz == p.p_memsz),
@@ -232,6 +238,14 @@ static ElfMappings readElfMappings(Image &image, const Elf &elf) {
             if (exec) image.executableSegments.push_back(region);
             image.base = std::min<uint64_t>(image.base, p.p_vaddr);
         }
+    }
+    if (mappings.dynamic) {
+        const auto &dynamic = *mappings.dynamic;
+        (void)uniqueRegion(mappings.loads, [&](const Region &load) {
+            return !load.executable && load.contains(dynamic.address, dynamic.size) &&
+                   dynamic.size <= load.fileSize && dynamic.address - load.address <= load.fileSize - dynamic.size &&
+                   dynamic.offset == address_add(load.offset, dynamic.address - load.address);
+        }, "ELF dynamic table differs from its loader mapping");
     }
     if (image.base == UINT64_MAX) image.base = 0;
     return mappings;
@@ -299,9 +313,11 @@ static void checkElfDynamic(StringRef data) {
     require(data.size() % 16 == 0, "malformed ELF dynamic table");
     for (size_t i = 0; i < data.size(); i += 16) {
         const uint64_t tag = read<uint64_t>(data, i);
+        if (tag == ELF::DT_NULL) return;
         require(tag != ELF::DT_TEXTREL && !(tag == ELF::DT_FLAGS && (read<uint64_t>(data, i + 8) & ELF::DF_TEXTREL)),
                 "ELF text relocation");
     }
+    throw std::runtime_error("unterminated ELF dynamic table");
 }
 
 static void readElf(Image &image, const ELF64LEObjectFile &object, bool relocatable) {
@@ -320,10 +336,13 @@ static void readElf(Image &image, const ELF64LEObjectFile &object, bool relocata
         if (section.sh_type == ELF::SHT_NOTE && name == ".note.gnu.build-id")
             readElfIdentity(image, slice(image.bytes(), section.sh_offset, section.sh_size));
         if (section.sh_type == ELF::SHT_DYNAMIC)
-            checkElfDynamic(slice(image.bytes(), section.sh_offset, section.sh_size));
+            require(mappings.dynamic && section.sh_addr == mappings.dynamic->address &&
+                    section.sh_offset == mappings.dynamic->offset && section.sh_size == mappings.dynamic->size,
+                    "ELF dynamic section disagrees with the loader segment");
         if (!relocatable && section.sh_type == ELF::SHT_DYNSYM) readElfSymbols(image, elf, section);
     }
     if (relocatable) return;
+    if (mappings.dynamic) checkElfDynamic(slice(image.bytes(), mappings.dynamic->offset, mappings.dynamic->size));
     const auto &metadata = image.metadata();
     require(!llvm::any_of(image.executableSegments, [&](const Region &segment) {
         return segment.contains(metadata.address);

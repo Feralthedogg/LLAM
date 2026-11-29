@@ -19,7 +19,7 @@
 #include "llam/executor.h"
 #include "llam/managed.h"
 
-__attribute__((annotate("llam-native-affine"))) void execution_fixture_abort(void);
+__attribute__((annotate("llam-native-affine"))) void execution_fixture_abort(unsigned line);
 
 static void execution_controls_error(execution_controls_work_t *work) {
     atomic_store_explicit(&work->errors, 1U, memory_order_release);
@@ -113,7 +113,7 @@ static void fixture_local_child(void *argument) {
         if (atomic_load_explicit(&work->release_children, memory_order_acquire)) return;
         if (llam_sleep_ns(UINT64_C(1000000)) != 0) fixture_local_error(work);
     }
-    execution_fixture_abort();
+    execution_fixture_abort(__LINE__);
 }
 
 static bool fixture_local_wait_children(local_executor_native_child_t children[3]) {
@@ -141,15 +141,15 @@ void fixture_local_root(void *argument) {
     }
     atomic_store_explicit(&work->go, 1U, memory_order_release);
     /* No call/poll here: only async capture can let same-M children finish. */
-    if (!fixture_local_wait_children(children)) execution_fixture_abort();
+    if (!fixture_local_wait_children(children)) execution_fixture_abort(__LINE__);
     if (llam_local_executor_close(work->executor) != 0 || llam_cancel_token_cancel(work->token) != 0)
         fixture_local_error(work);
     atomic_store_explicit(&work->draining, 1U, memory_order_release);
-    if (llam_task_group_drain(group) != 0) execution_fixture_abort();
+    if (llam_task_group_drain(group) != 0) execution_fixture_abort(__LINE__);
     for (unsigned i = 0U; i != 3U; ++i) {
         if (children[i].value != 43U || children[i].before != work->root_identity ||
             children[i].after != work->root_identity || children[i].cleanup != work->root_identity)
-            execution_fixture_abort();
+            execution_fixture_abort(__LINE__);
     }
     if (work->root_identity == 0U || work->shared_value != 3U || llam_task_group_destroy(group) != 0)
         fixture_local_error(work);

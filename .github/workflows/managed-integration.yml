@@ -98,3 +98,44 @@ jobs:
           python3 -B scripts/test_managed_cavo.py --cavo cavo-ci --llam-source . \
             --llam-build build/managed-integration --llvm-bin "$LLAM_LLVM_BIN" \
             --scratch "$RUNNER_TEMP" --test native
+
+  darwin-intel:
+    name: Native macOS Intel runtime
+    runs-on: macos-15-intel
+    timeout-minutes: 18
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and exercise the Intel adapter
+        run: |
+          cmake -S . -B build/darwin-intel -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
+            -DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON
+          cmake --build build/darwin-intel --parallel 4 --target \
+            test_preempt_capabilities test_default_policy_internal test_connect_io \
+            test_managed_foreign_internal test_runtime_shutdown_internal
+          ctest --test-dir build/darwin-intel --output-on-failure --no-tests=error \
+            -R '^test_(preempt_capabilities|default_policy_internal|connect_io|managed_foreign_internal|runtime_shutdown_internal)$'
+
+  windows-native:
+    name: Native Windows x64 runtime
+    runs-on: windows-2022
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: UCRT64
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - name: Build and exercise native Windows async and I/O
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          cmake -S . -B build/windows-native -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc -DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON
+          cmake --build build/windows-native --parallel 4 --target \
+            test_managed_windows_registered test_windows_join_internal test_windows_iocp_io \
+            test_windows_handle_io test_windows_runtime_smoke test_windows_policy
+          ctest --test-dir build/windows-native --output-on-failure --no-tests=error \
+            -R '^test_(managed_windows_registered|windows_(join_internal|iocp_io|handle_io|runtime_smoke|policy))$'
