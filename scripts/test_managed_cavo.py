@@ -39,7 +39,7 @@ def copy_cavo(source: Path, destination: Path) -> None:
     destination.mkdir()
     for name in ("Cargo.toml", "Cargo.lock"):
         shutil.copy2(source / name, destination / name)
-    for name in ("compiler", "examples"):
+    for name in ("compiler", "examples", "benchmarks/abstractions"):
         tree = source / name
         if tree.exists():
             shutil.copytree(tree, destination / name, symlinks=True,

@@ -54,9 +54,10 @@ constructors retain their boundary/safepoint behavior on those hosts; default
 constructors refuse the unsupported profile.
 
 Mach capture retains the native thread's SSBS policy bit; a restore refuses a
-policy change before mutating the thread. Linux ARM64 accepts an exact inactive,
-non-streaming SVE header and retains its vector length, while live SVE, SME and
-unknown records remain outside the FPSIMD profile. Linux x86-64 retains PKRU in
+policy change before mutating the thread. Linux ARM64 preserves FPSIMD and the
+complete inline, non-streaming SVE payload when present. The fresh frame must
+have the same vector length. Records outside the inline frame, streaming SVE,
+SME, and unknown records continue to defer capture. Linux x86-64 retains PKRU in
 the full kernel XSAVE payload only while the original M's protection-key policy
 matches its startup baseline. Callbacks, signal handlers and other code must not
 change those native policies while continuations are saved; these profiles do

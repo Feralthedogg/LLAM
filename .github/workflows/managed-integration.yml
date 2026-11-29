@@ -79,7 +79,7 @@ jobs:
             llam_managed_verify llam_managed_pass llam_runtime llam_runtime_shared \
             llam_preempt_metadata_inspect test_managed_async_compiler test_managed_foreign_internal \
             test_managed_linux_compiler test_preempt_metadata_v2 test_execution_controls \
-            demo stress bench server server_lossless server_flood
+            test_async_context_linux_arm64 demo stress bench server server_lossless server_flood
       - name: Produce the Intel Mach-O capture fixture
         if: matrix.arch == 'x86_64'
         run: |
@@ -106,7 +106,7 @@ jobs:
           LLAM_TEST_ASYNC_CAPTURE_DIAGNOSTICS: "1"
         run: |
           ctest --test-dir build/managed-integration --output-on-failure --timeout 90 \
-            --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler|linux_compiler)|preempt_metadata_v2|local_executor_native|portable_child_progress)$'
+            --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler|linux_compiler)|preempt_metadata_v2|local_executor_native|portable_child_progress|async_context_linux_arm64)$'
       - name: Diagnose ARM64 local executor pressure
         if: ${{ !cancelled() && matrix.arch == 'arm64' && steps.qualification.outcome == 'failure' }}
         env:
