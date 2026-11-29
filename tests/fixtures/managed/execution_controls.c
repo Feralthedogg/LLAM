@@ -77,6 +77,32 @@ void fixture_critical_entry(void *argument) {
     execution_controls_error(work);
 }
 
+static void fixture_portable_child(void *argument) {
+    portable_child_work_t *work = argument;
+    while (atomic_load_explicit(&work->parent_ready, memory_order_acquire) == 0U) {
+        /* The same P must never make the observation before the region. */
+    }
+    atomic_store_explicit(&work->ready, 1U, memory_order_release);
+}
+
+void fixture_portable_parent(void *argument) {
+    portable_child_work_t *work = argument;
+    llam_task_t *child = llam_runtime_spawn_ex(work->runtime, fixture_portable_child, work, NULL, 0U);
+    if (child == NULL) return;
+    int region = llam_preempt_region_enter();
+    atomic_store_explicit(&work->parent_ready, 1U, memory_order_release);
+    if (region == 0) {
+        for (uint64_t i = 0U; i < UINT64_C(2000000000); ++i) {
+            if (atomic_load_explicit(&work->ready, memory_order_acquire) != 0U) {
+                work->observed_in_region = true;
+                break;
+            }
+        }
+        if (llam_preempt_region_leave() != 0) execution_fixture_abort(__LINE__);
+    }
+    if (llam_join(child) != 0) execution_fixture_abort(__LINE__);
+}
+
 static void fixture_local_error(local_executor_native_work_t *work) {
     atomic_store_explicit(&work->errors, 1U, memory_order_release);
 }

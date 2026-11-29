@@ -162,6 +162,26 @@ static bool critical_native(void) {
     puts("qualified critical region: native progress outside, none inside, nested restore and pending cancellation passed");
     return true;
 }
+
+static bool portable_child_progress(void) {
+    void *module = dlopen(LLAM_EXECUTION_FIXTURE_PATH, RTLD_NOW | RTLD_LOCAL);
+    llam_task_fn entry;
+    CHECK(module != NULL && task_symbol(module, "fixture_portable_parent", &entry));
+    llam_runtime_opts_t options;
+    CHECK(llam_runtime_opts_init(&options, sizeof(options)) == 0);
+    options.worker_count = 2U;
+    llam_runtime_t *runtime = NULL;
+    CHECK(llam_runtime_create(&options, sizeof(options), &runtime) == 0);
+    portable_child_work_t work = {.runtime = runtime};
+    atomic_init(&work.parent_ready, 0U);
+    atomic_init(&work.ready, 0U);
+    llam_task_t *task = llam_runtime_spawn_ex(runtime, entry, &work, NULL, 0U);
+    CHECK(task != NULL && llam_runtime_run_handle(runtime) == 0 && llam_join(task) == 0);
+    llam_runtime_destroy(runtime);
+    CHECK(dlclose(module) == 0 && work.observed_in_region);
+    puts("portable child ran on a peer while its parent held the local processor");
+    return true;
+}
 #endif
 
 int main(int argc, char **argv) {
@@ -171,6 +191,7 @@ int main(int argc, char **argv) {
     if (argc == 2 && strcmp(argv[1], "--unbalanced") == 0) return critical_compat(true) ? 0 : 1;
 #if defined(LLAM_EXECUTION_FIXTURE_PATH)
     if (argc == 2 && strcmp(argv[1], "--critical") == 0) return critical_native() ? 0 : 1;
+    if (argc == 2 && strcmp(argv[1], "--portable-child") == 0) return portable_child_progress() ? 0 : 1;
 #endif
     fprintf(stderr, "requested native execution fixture is unavailable\n");
     return 77;

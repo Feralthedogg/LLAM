@@ -54,6 +54,9 @@ void managed_image_cpu_task(void *argument) {
     u64 result = 0U;
     for (unsigned i = 0U; i < 8U; ++i) result += lanes[i];
     work->result = result;
+    while (work->await_observer && !__atomic_load_n(&work->capture_release, __ATOMIC_ACQUIRE)) {
+        /* Release depends on both tasks and the observer having run. */
+    }
     __atomic_store_n(&work->finished, 1U, __ATOMIC_RELEASE);
 }
 
@@ -69,6 +72,10 @@ void managed_image_cpu_observer(void *argument) {
         !__atomic_load_n(&observation->first->finished, __ATOMIC_ACQUIRE);
     observation->both_unfinished = observation->first_unfinished &&
         !__atomic_load_n(&observation->second->finished, __ATOMIC_ACQUIRE);
+    if (observation->first->await_observer)
+        __atomic_store_n(&observation->first->capture_release, 1U, __ATOMIC_RELEASE);
+    if (observation->second->await_observer)
+        __atomic_store_n(&observation->second->capture_release, 1U, __ATOMIC_RELEASE);
 }
 
 void managed_image_keepalive(void *argument) {
@@ -95,6 +102,8 @@ static void managed_image_affine_work(llam_managed_cpu_workload_t *work, unsigne
     __atomic_store_n(&work->started, 1U, __ATOMIC_RELEASE);
     for (u64 i = 0U; i < work->iterations; ++i)
         managed_image_thread_sum += managed_cpu_linear(work->seed + i);
+    while (work->await_observer && !__atomic_load_n(&work->capture_release, __ATOMIC_ACQUIRE)) {
+    }
     if (await_capture) {
         u64 value = work->seed;
         while (!__atomic_load_n(&work->capture_release, __ATOMIC_ACQUIRE))

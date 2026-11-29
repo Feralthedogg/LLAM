@@ -3397,10 +3397,11 @@ $(OBJDIR)/tests/test_borrowed_lifetime.o: CPPFLAGS += -DLLAM_ENABLE_TEST_HOOKS=1
 test_borrowed_lifetime: $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_borrowed_lifetime.o $(OBJDIR)/tests/borrowed_io_lifetime.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
-test_execution_controls: $(RUNTIME_OBJS) $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o
+test_execution_controls: $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
 $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o: tests/execution_controls_internal.h tests/fixtures/managed/execution_controls.h
+$(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o: CPPFLAGS += -DLLAM_ENABLE_TEST_HOOKS=1
 
 test_scope_values: $(RUNTIME_OBJS) $(OBJDIR)/tests/test_scope_values.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
@@ -3419,7 +3420,7 @@ example_scoped_results: $(RUNTIME_OBJS) $(OBJDIR)/examples/scoped_results.o
 asan-test_borrowed_lifetime: require-sanitizer-target $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_borrowed_lifetime.o $(OBJDIR)/tests/borrowed_io_lifetime.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
-asan-test_execution_controls: require-sanitizer-target $(RUNTIME_OBJS) $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o
+asan-test_execution_controls: require-sanitizer-target $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
 asan-test_scope: require-sanitizer-target $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_scope.o

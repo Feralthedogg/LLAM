@@ -30,7 +30,8 @@
 #include "engine/runtime_watchdog_internal.h"
 
 #define LLAM_WINDOWS_ASYNC_CONTEXT_FLAGS (CONTEXT_ALL | CONTEXT_XSTATE)
-#define LLAM_WINDOWS_ASYNC_SUPPORTED_XSTATE UINT64_C(0x807)
+#define LLAM_WINDOWS_ASYNC_AVX512_XSTATE UINT64_C(0xe0)
+#define LLAM_WINDOWS_ASYNC_SUPPORTED_XSTATE (UINT64_C(0x807) | LLAM_WINDOWS_ASYNC_AVX512_XSTATE)
 #define LLAM_WINDOWS_ASYNC_CAPSULE_BUDGET UINT64_C(67108864)
 
 /*
@@ -856,6 +857,20 @@ bool llam_windows_async_lifetime_pc_allowed(const llam_windows_async_operation_t
     return false;
 }
 
+static bool llam_windows_async_context_has_avx512(PCONTEXT context, DWORD64 features) {
+    const DWORD component_size[] = {64U, 512U, 1024U};
+    if ((features & LLAM_WINDOWS_ASYNC_AVX512_XSTATE) == 0U) return true;
+    if ((features & LLAM_WINDOWS_ASYNC_AVX512_XSTATE) != LLAM_WINDOWS_ASYNC_AVX512_XSTATE) return false;
+    /* Transport all OS-owned opmask and ZMM components; managed instruction
+     * admission still uses the fixed SSE/AVX profile. */
+    for (DWORD component = 5U; component <= 7U; ++component) {
+        DWORD bytes = 0U;
+        if (LocateXStateFeature(context, component, &bytes) == NULL || bytes != component_size[component - 5U])
+            return false;
+    }
+    return true;
+}
+
 static bool llam_windows_async_context_init(llam_windows_async_context_buffer_t *area,
                                             DWORD length, DWORD64 features) {
     DWORD actual = length;
@@ -868,7 +883,8 @@ static bool llam_windows_async_context_init(llam_windows_async_context_buffer_t 
     if (!InitializeContext(area->storage, LLAM_WINDOWS_ASYNC_CONTEXT_FLAGS,
                            &area->context, &actual) ||
         area->context == NULL || actual > length ||
-        !SetXStateFeaturesMask(area->context, features)) {
+        !SetXStateFeaturesMask(area->context, features) ||
+        !llam_windows_async_context_has_avx512(area->context, features)) {
         free(area->storage);
         memset(area, 0, sizeof(*area));
         errno = ENOTSUP;

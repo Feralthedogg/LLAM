@@ -48,7 +48,8 @@ int main(int argc, char **argv) {
     llam_task_fn cpu, first, observer;
     llam_task_t *tasks[3] = {0};
     llam_managed_cpu_workload_t work[2] = {
-        {.iterations = 60000000U, .seed = 11U}, {.iterations = 60000000U, .seed = 29U}
+        {.iterations = 60000000U, .seed = 11U, .await_observer = 1U},
+        {.iterations = 60000000U, .seed = 29U, .await_observer = 1U}
     };
     llam_managed_cpu_observation_t observation = {.first = &work[0], .second = &work[1]};
     int result = 1;
