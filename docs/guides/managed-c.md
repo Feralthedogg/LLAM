@@ -64,7 +64,7 @@ unloading task libraries.
 Installing the standard runtime SDK and linking with a normal compiler does not
 perform these compiler steps. Build the matching managed producer as described
 below. The [profile matrix](../start/platforms.md) lists the native worker probes
-for each backend. MSVC builds use the compatibility constructors.
+for each backend.
 
 Use `llam_runtime_preempt_info_ex()` from host code to inspect requested/effective
 policy, the reason, and `RUNNING`/`COMMITTED` state. A pending startup probe is not an

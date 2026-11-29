@@ -19,7 +19,8 @@ param(
     [string]$Configuration = "Release",
     [string]$Version = $env:LLAM_RELEASE_VERSION,
     [string]$LibraryVersion = $env:LLAM_VERSION,
-    [string]$AbiMajor = $env:LLAM_ABI_MAJOR
+    [string]$AbiMajor = $env:LLAM_ABI_MAJOR,
+    [string]$ManagedBuildDir
 )
 
 $ErrorActionPreference = "Stop"
@@ -330,7 +331,14 @@ Copy-Item -LiteralPath $BenchExe -Destination (Join-Path $Stage "bin")
 Copy-Item -LiteralPath @($StaticLib, $SharedImportLib) -Destination (Join-Path $Stage "lib")
 Copy-Item -LiteralPath $SharedDll -Destination (Join-Path $Stage "bin")
 
-$ManagedPlugin = Join-Path $ConfigDir "llam_managed_pass.dll"
+$ManagedConfigDir = $ConfigDir
+if ($ManagedBuildDir) {
+    Assert-NoReparsePoints $ManagedBuildDir
+    $ManagedConfigDir = (Resolve-Path -LiteralPath $ManagedBuildDir).Path
+    Require-Input (Join-Path $ManagedConfigDir "llam_managed_pass.dll")
+    Require-Input (Join-Path $ManagedConfigDir "llam-managed-verify.exe")
+}
+$ManagedPlugin = Join-Path $ManagedConfigDir "llam_managed_pass.dll"
 if (Test-Path -LiteralPath $ManagedPlugin) {
     $PluginDirectory = Join-Path $Stage "lib\llam"
     $DriverDirectory = Join-Path $Stage "libexec\llam"
@@ -341,7 +349,7 @@ if (Test-Path -LiteralPath $ManagedPlugin) {
     }
     Copy-Item -LiteralPath @($ManagedPlugin, "$ManagedPlugin.llvm-version") -Destination $PluginDirectory
     Copy-Item -LiteralPath @($Launcher, "$Launcher.license") -Destination (Join-Path $Stage "bin")
-    $Verifier = Join-Path $ConfigDir "llam-managed-verify.exe"
+    $Verifier = Join-Path $ManagedConfigDir "llam-managed-verify.exe"
     if (Test-Path -LiteralPath $Verifier) {
         Assert-NoReparsePoints $Verifier
         Copy-Item -LiteralPath $Verifier -Destination (Join-Path $Stage "bin")

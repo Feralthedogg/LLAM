@@ -152,6 +152,9 @@ jobs:
           build=build/managed-darwin-arm64
           cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DCMAKE_C_COMPILER="$llvm/bin/clang" -DCMAKE_CXX_COMPILER="$llvm/bin/clang++" \
+            -DCMAKE_EXE_LINKER_FLAGS="--ld-path=$llvm/bin/ld64.lld" \
+            -DCMAKE_MODULE_LINKER_FLAGS="--ld-path=$llvm/bin/ld64.lld" \
             -DLLVM_DIR="$llvm/lib/cmake/llvm" -DLLAM_MANAGED_TOOLING=required
           cmake --build "$build" --parallel 4 --target \
             llam_managed_verify llam_managed_pass llam_runtime llam_runtime_shared \
@@ -240,9 +243,12 @@ jobs:
       - name: Build the async runtime with Visual Studio and MASM
         shell: pwsh
         run: |
-          cmake -S . -B build/windows-msvc -G "Visual Studio 17 2022" -A x64 -DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON
+          cmake -S . -B build/windows-msvc -G "Visual Studio 17 2022" -A x64
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          cmake --build build/windows-msvc --config Release --parallel 4 --target test_managed_windows_compiler
+          if (-not (Select-String -Path build/windows-msvc/CMakeCache.txt -Pattern '^LLAM_EXPERIMENTAL_ASYNC_PREEMPT:BOOL=ON$')) {
+            throw "Visual Studio did not enable the native async adapter"
+          }
+          cmake --build build/windows-msvc --config Release --parallel 4 --target test_managed_windows_compiler llam_runtime bench
       - name: Interrupt and restore the PE fixture with the Visual Studio runtime
         shell: msys2 {0}
         run: |
@@ -254,3 +260,18 @@ jobs:
             build/windows-native/managed-cpu.obj "$build/llam_runtime_shared.lib"
           build/windows-native/llam-managed-verify.exe --seal-and-verify "$build/managed-cpu.dll"
           "$build/test_managed_windows_compiler.exe" "$(cygpath -am "$build/managed-cpu.dll")"
+          printf 'LLAM_WINDOWS_LLVM_BIN=%s\n' "$(cygpath -aw /ucrt64/bin)" >> "$GITHUB_ENV"
+      - name: Verify the packaged runtime and producer
+        shell: pwsh
+        run: |
+          .\scripts\package_release_windows.ps1 -Target windows-x86_64 -BuildDir build/windows-msvc `
+            -ManagedBuildDir build/windows-native -Version ci -LibraryVersion 3.0.0
+          $root = Join-Path $env:RUNNER_TEMP 'managed-package'
+          Expand-Archive -LiteralPath target/dist/llam-ci-windows-x86_64.zip -DestinationPath $root
+          $package = Join-Path $root 'llam-ci-windows-x86_64'
+          $prefix = Join-Path $root 'installed'
+          & (Join-Path $package 'install.ps1') -Prefix $prefix -Force
+          $env:PATH = "$env:LLAM_WINDOWS_LLVM_BIN;$env:PATH"
+          & (Join-Path $prefix 'bin/llam-managed-verify.exe') --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $prefix 'bin/llam-managed-clang.cmd') --help

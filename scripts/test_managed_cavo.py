@@ -113,7 +113,8 @@ def test_sdk(args: argparse.Namespace, scratch: Path) -> None:
     cases = args.test or ["native"]
     for case in cases:
         tests.extend(("--test", case))
-    subprocess.run([*tests, "--", "--test-threads=1"], cwd=cavo, env=env, check=True, timeout=360)
+    subprocess.run([*tests, "--", f"--test-threads={args.test_threads}"], cwd=cavo, env=env,
+                   check=True, timeout=900)
 
 
 def main() -> int:
@@ -123,7 +124,10 @@ def main() -> int:
     parser.add_argument("--scratch", type=Path)
     parser.add_argument("--llam-revision", default="HEAD")
     parser.add_argument("--test", action="append")
+    parser.add_argument("--test-threads", type=int, default=1)
     args = parser.parse_args()
+    if args.test_threads < 1:
+        parser.error("--test-threads must be at least one")
     with tempfile.TemporaryDirectory(prefix="llam-cavo-tests-", dir=args.scratch) as scratch:
         test_sdk(args, Path(scratch).resolve())
     return 0

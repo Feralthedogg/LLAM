@@ -39,10 +39,11 @@ matrix is separate from the runtime/backend matrix above:
 | macOS ARM64 | Ordinary compiler C, original-M/fresh-P restore, mixed compatibility lane, affine TLS destruction/refill, dynamic Ps and shutdown tested natively. |
 | Linux ARM64 | Native ARM64 Linux kernel/container execution; signal mailbox, LLPM2 ELF image admission, ordinary C and registered M/P tests. |
 | Linux x86-64 | Native Linux x86-64 CI covers signal frames, register/error/mask preservation, registered Ms/Ps, affine lifetime and dynamic P cases. Explicit two-P/one-CPU oversubscription tests are separate from hardware/performance qualification; wider ISA state still requires its native probe. |
-| Windows x86-64 / MinGW | Native Windows CI builds the LLVM 23.1 managed producer and verifier with MSYS2 UCRT64 and exercises LLPM2 PE admission through `llam_runtime_create`. Windows tests also cover registered Ms/Ps, native FLS destruction/refill and shutdown. The MSVC profile covers the ordinary runtime and IOCP. |
+| Windows x86-64 | Native Windows CI builds the LLVM 23.1 managed producer and verifier with MSYS2 UCRT64. Both MinGW and Visual Studio runtimes admit the sealed PE with `llam_runtime_create` and interrupt and restore poll-free tasks. Windows tests also cover registered Ms/Ps, native FLS destruction/refill and shutdown. |
 | macOS x86-64 | Native Intel CI admits compiler-generated Mach-O, interrupts and restores poll-free tasks, and verifies exact results and drain. The worker probe requires a supported FP/AVX and mitigation state. Rosetta cannot satisfy this native profile. |
 
-Linux x86-64 and ARM64, macOS Intel and ARM64, and MinGW x86-64 builds include
+Linux x86-64 and ARM64, macOS Intel and ARM64, and Windows x86-64 builds with
+MinGW or Visual Studio include
 the native backend by default. `LLAM_EXPERIMENTAL_ASYNC_PREEMPT=OFF` disables
 it. Each runtime still probes its native workers. Unknown ISA, mitigation,
 TLS, signal or context state is refused before capture.
