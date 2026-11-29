@@ -514,6 +514,7 @@ RUNTIME_COMMON_OBJS = \
 	$(OBJDIR)/src/core/sync/sync.o \
 	$(OBJDIR)/src/core/sync/mutex_lifecycle.o \
 	$(OBJDIR)/src/core/sync/mutex.o \
+	$(OBJDIR)/src/core/sync/rwlock.o \
 	$(OBJDIR)/src/core/sync/cond_lifecycle.o \
 	$(OBJDIR)/src/core/sync/cond.o \
 	$(OBJDIR)/src/core/sync/channel_cache.o \
@@ -547,6 +548,9 @@ RUNTIME_COMMON_OBJS = \
 	$(OBJDIR)/src/io/api/blocking_ops.o \
 	$(OBJDIR)/src/io/api/blocking_file_ops.o \
 	$(OBJDIR)/src/io/api/blocking_wrappers.o \
+	$(OBJDIR)/src/io/api/filesystem.o \
+	$(OBJDIR)/src/io/api/bounded_file.o \
+	$(OBJDIR)/src/io/api/process.o \
 	$(OBJDIR)/src/io/buffer/buffer_registry.o \
 	$(OBJDIR)/src/io/api/owned.o \
 	$(OBJDIR)/src/io/api/datagram.o \

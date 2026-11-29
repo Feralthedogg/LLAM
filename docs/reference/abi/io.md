@@ -42,6 +42,11 @@ When called inside a managed task, LLAM uses this order:
 2. Submit to the platform backend when supported.
 3. Fall back to a blocking helper so the scheduler worker is not pinned.
 
+On macOS, a managed send may temporarily use nonblocking socket mode during
+the syscall. On Windows, managed socket operations may leave nonblocking
+mode enabled. Duplicated descriptors share the underlying socket mode.
+Coordinate changes to that mode with managed I/O.
+
 ## Close
 
 `llam_close()` is the fd/socket close boundary. It returns `0` on success and
@@ -113,6 +118,14 @@ Managed tasks route these calls through the blocking-worker path; unmanaged
 host threads execute the same wrapper synchronously. `llam_getaddrinfo_result`
 distinguishes LLAM submission/cancellation failure (`-1` + `errno`) from normal
 resolver failure (`0`, `*gai_error = EAI_*`, `*out = NULL`).
+
+ABI 2.7 adds blocking-pool wrappers for file and directory sync, rename, unlink,
+directory creation and listing, and truncation. The directory listing returns
+packed, NUL-terminated names and reports the required capacity on `ERANGE`.
+Whole-file locking uses POSIX `flock` or Windows file-range locking.
+Process output drains stdout and stderr concurrently and records truncation
+per stream. POSIX distinguishes exits from terminating signals. On Windows
+the reported code is the native process exit code.
 
 ## Windows
 

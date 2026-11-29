@@ -50,6 +50,7 @@
 #endif
 
 #define CHAT_DEFAULT_PORT 7777U
+#define CHAT_DEFAULT_MAX_CLIENTS 256U
 #define CHAT_BACKLOG 128
 #define CHAT_OUTBOX_CAP 1024U
 #define CHAT_WRITE_BATCH 64U
@@ -121,6 +122,7 @@ typedef struct chat_server {
     atomic_uint_fast64_t broadcast_deliveries_attempted;
     atomic_uint_fast64_t broadcast_deliveries_enqueued;
     atomic_uint live_clients;
+    unsigned max_clients;
 } chat_server_t;
 
 struct chat_client {
@@ -162,8 +164,8 @@ static void chat_client_release(chat_client_t *client) {
     server = client->server;
     chat_client_close_fd(client);
     chat_outbox_destroy(&client->outbox);
-    (void)atomic_fetch_sub_explicit(&server->live_clients, 1U, memory_order_acq_rel);
     free(client);
+    (void)atomic_fetch_sub_explicit(&server->live_clients, 1U, memory_order_acq_rel);
 }
 
 static bool chat_client_begin_enqueue(chat_client_t *client) {
@@ -1140,6 +1142,61 @@ static chat_client_t *chat_client_create(chat_server_t *server,
     return client;
 }
 
+/* On success each detached task owns one client reference through exit. */
+static int chat_spawn_client_task(chat_client_t *client, llam_task_fn entry,
+                                    const llam_spawn_opts_t *opts) {
+    chat_client_retain(client);
+    llam_task_t *task = llam_spawn_ex(entry, client, opts, LLAM_SPAWN_OPTS_CURRENT_SIZE);
+    if (task == NULL) {
+        perror("llam_spawn client");
+        chat_client_release(client);
+        return -1;
+    }
+    if (llam_detach(task) != 0) {
+        perror("llam_detach client");
+        chat_client_begin_close(client);
+        (void)llam_join(task);
+        return -1;
+    }
+    return 0;
+}
+
+static void chat_start_client(chat_server_t *server, int fd,
+                                const struct sockaddr_storage *peer, socklen_t peer_len) {
+    if (chat_set_nonblocking(fd) != 0) {
+        perror("chat_set_nonblocking client");
+        (void)close(fd);
+        return;
+    }
+    chat_client_t *client = chat_client_create(server, fd, peer, peer_len);
+    if (client == NULL) {
+        perror("chat_client_create");
+        (void)close(fd);
+        return;
+    }
+    if (chat_server_add_client(server, client) != 0) {
+        perror("chat_server_add_client");
+        chat_client_release(client);
+        return;
+    }
+
+    llam_spawn_opts_t writer = {.task_class = LLAM_TASK_CLASS_DEFAULT,
+                                 .stack_class = LLAM_STACK_CLASS_HUGE};
+    llam_spawn_opts_t reader = writer;
+    reader.cancel_token = server->stop_token;
+    if (chat_spawn_client_task(client, chat_writer_task, &writer) != 0 ||
+        chat_spawn_client_task(client, chat_reader_task, &reader) != 0) {
+        chat_client_begin_close(client);
+    } else {
+        if (!server->quiet) {
+            fprintf(stdout, "client %u connected from %s\n", client->id, client->peer);
+            fflush(stdout);
+        }
+        chat_queue_text(client, "Welcome to LLAM chat. Type and press enter.\n");
+    }
+    chat_client_release(client);
+}
+
 static void chat_accept_task(void *arg) {
     chat_server_t *server = arg;
 
@@ -1155,11 +1212,6 @@ static void chat_accept_task(void *arg) {
             struct sockaddr_storage peer_addr;
             socklen_t peer_len = sizeof(peer_addr);
             int fd;
-            chat_client_t *client;
-            llam_task_t *reader;
-            llam_task_t *writer;
-            llam_spawn_opts_t reader_opts;
-            llam_spawn_opts_t writer_opts;
 
             if (atomic_load_explicit(&g_stop_requested, memory_order_acquire)) {
                 break;
@@ -1186,73 +1238,16 @@ static void chat_accept_task(void *arg) {
                 (void)close(fd);
                 break;
             }
-            if (chat_set_nonblocking(fd) != 0) {
-                perror("chat_set_nonblocking client");
+            /* The sole acceptor adds clients. The slot remains in use
+             * through final descriptor and outbox cleanup. */
+            if (atomic_load_explicit(&server->live_clients, memory_order_acquire) >=
+                server->max_clients) {
                 (void)close(fd);
-                continue;
+                /* Back off and give live connections time to make progress. */
+                (void)llam_sleep_ns(1000ULL * 1000ULL);
+                break;
             }
-            client = chat_client_create(server, fd, &peer_addr, peer_len);
-            if (client == NULL) {
-                perror("chat_client_create");
-                (void)close(fd);
-                continue;
-            }
-            if (chat_server_add_client(server, client) != 0) {
-                perror("chat_server_add_client");
-                chat_client_release(client);
-                continue;
-            }
-            if (llam_spawn_opts_init(&writer_opts, LLAM_SPAWN_OPTS_CURRENT_SIZE) != 0 ||
-                llam_spawn_opts_init(&reader_opts, LLAM_SPAWN_OPTS_CURRENT_SIZE) != 0) {
-                perror("llam_spawn_opts_init client");
-                chat_client_begin_close(client);
-                chat_client_release(client);
-                continue;
-            }
-            writer_opts.stack_class = (uint32_t)LLAM_STACK_CLASS_HUGE;
-            reader_opts.cancel_token = server->stop_token;
-            reader_opts.stack_class = (uint32_t)LLAM_STACK_CLASS_HUGE;
-
-            chat_client_retain(client);
-            writer = llam_spawn_ex(chat_writer_task, client, &writer_opts, LLAM_SPAWN_OPTS_CURRENT_SIZE);
-            if (writer == NULL) {
-                perror("llam_spawn writer");
-                chat_client_begin_close(client);
-                chat_client_release(client);
-                chat_client_release(client);
-                continue;
-            }
-            if (llam_detach(writer) != 0) {
-                perror("llam_detach writer");
-                chat_client_begin_close(client);
-                (void)llam_join(writer);
-                chat_client_release(client);
-                continue;
-            }
-
-            chat_client_retain(client);
-            reader = llam_spawn_ex(chat_reader_task, client, &reader_opts, LLAM_SPAWN_OPTS_CURRENT_SIZE);
-            if (reader == NULL) {
-                perror("llam_spawn reader");
-                chat_client_begin_close(client);
-                chat_client_release(client);
-                chat_client_release(client);
-                continue;
-            }
-            if (llam_detach(reader) != 0) {
-                perror("llam_detach reader");
-                chat_client_begin_close(client);
-                (void)llam_join(reader);
-                chat_client_release(client);
-                continue;
-            }
-
-            if (!server->quiet) {
-                fprintf(stdout, "client %u connected from %s\n", client->id, client->peer);
-                fflush(stdout);
-            }
-            chat_queue_text(client, "Welcome to LLAM chat. Type and press enter.\n");
-            chat_client_release(client);
+            chat_start_client(server, fd, &peer_addr, peer_len);
         }
         if (!accepted_any) {
             (void)llam_sleep_ns(1000ULL * 1000ULL);
@@ -1387,6 +1382,7 @@ int main(int argc, char **argv) {
     llam_spawn_opts_t accept_opts;
     const char *quiet_env;
     uint16_t port = CHAT_DEFAULT_PORT;
+    unsigned max_clients = CHAT_DEFAULT_MAX_CLIENTS;
     bool public_bind = false;
     bool lossless_outbox = LLAM_CHAT_LOSSLESS_DEFAULT != 0;
     int rc = 0;
@@ -1397,6 +1393,11 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--public") == 0) {
             public_bind = true;
+        } else if (strcmp(argv[i], "--max-clients") == 0) {
+            max_clients = chat_parse_max_clients(i + 1 < argc ? argv[++i] : NULL);
+            if (max_clients == 0U) {
+                return 2;
+            }
         } else if (strcmp(argv[i], "--lossless") == 0) {
             lossless_outbox = true;
         } else if (strcmp(argv[i], "--best-effort") == 0) {
@@ -1427,6 +1428,7 @@ int main(int argc, char **argv) {
     quiet_env = getenv("LLAM_CHAT_QUIET");
     server.quiet = chat_env_enabled(quiet_env, false);
     server.lossless_outbox = lossless_outbox;
+    server.max_clients = max_clients;
     atomic_store_explicit(&g_stop_requested, false, memory_order_release);
 
     (void)signal(SIGINT, SIG_DFL);
@@ -1447,6 +1449,8 @@ int main(int argc, char **argv) {
     memset(&opts, 0, sizeof(opts));
     opts.profile = LLAM_RUNTIME_PROFILE_IO_LATENCY;
     opts.experimental_flags = LLAM_RUNTIME_EXPERIMENTAL_F_LOCKFREE_NORMQ;
+    /* Account for the acceptor and give a departing pair time to retire. */
+    opts.max_tasks = 1U + 2U * ((uint64_t)max_clients + 1U);
     if (llam_runtime_init_compat(&opts) != 0) {
         perror("llam_runtime_init_compat");
         return 1;

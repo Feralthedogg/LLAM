@@ -67,6 +67,18 @@ already locked. Mutex unlock returns `-1/EPERM` when the current managed task
 does not own the mutex.
 Managed cross-runtime mutex use or destroy attempts return `-1/EXDEV`; active
 owners, waiters, or public-operation pins make destroy return `-1/EBUSY`.
+When a task exits while holding a mutex, the mutex remains locked and cannot
+be reacquired. Destroy can reclaim such a mutex after its waiters and
+public-operation pins drain.
+
+## Reader/writer locks
+
+ABI 2.7 adds reader/writer locks. Multiple tasks may hold the read lock.
+A pending writer prevents additional readers from entering. The read and
+write acquisitions support nonblocking tries and absolute deadlines. Waits
+park the calling task. Unlock requires the same task that acquired the lock.
+Tasks must unlock before exit. As with mutexes, destroy returns `EBUSY` while
+a lock has holders or active operations.
 
 ## Condition variables
 

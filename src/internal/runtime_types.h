@@ -542,6 +542,7 @@ typedef enum llam_block_job_state {
 typedef struct llam_block_job {
     llam_blocking_fn fn;
     void *arg;
+    void (*detached_complete)(void *, int);
     _Atomic(void *) result;
     atomic_int error_code;
     llam_task_t *task;
@@ -980,6 +981,8 @@ struct llam_cancel_token {
     llam_cancel_registration_t *waiters;
 };
 
+#define LLAM_MUTEX_OWNER_ABANDONED UINTPTR_MAX
+
 /** @brief Runtime-aware mutex: owner is atomic for the fast path, waiters are lock protected. */
 struct llam_mutex {
     llam_runtime_t *owner_runtime;
@@ -988,6 +991,8 @@ struct llam_mutex {
     uint32_t public_handle_generation;
     _Atomic size_t active_ops;
     atomic_uintptr_t owner;
+    struct llam_mutex *owned_next;
+    struct llam_mutex **owned_prev_link;
     pthread_mutex_t lock;
     llam_wait_queue_t waiters;
 };
@@ -1063,6 +1068,7 @@ struct llam_task {
     atomic_uint active_timer_heap_shard;
     atomic_uint task_class;
     atomic_uint base_task_class;
+    llam_mutex_t *owned_mutexes;
     uint64_t deadline_ns;
     llam_cancel_token_t *cancel_token;
     llam_cancel_token_t *group_cancel_token; /* Retained, immutable after spawn. */

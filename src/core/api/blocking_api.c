@@ -216,6 +216,62 @@ static LLAM_NOINLINE int llam_blocking_finish_wait(llam_task_t *task, llam_wait_
     return 0;
 }
 
+/* Admission, queue publication and the worker exit decision share block_lock. */
+static int llam_blocking_enqueue(llam_runtime_t *rt, llam_block_job_t *job) {
+    pthread_mutex_lock(&rt->block_lock);
+    bool admission_closed = atomic_load_explicit(&rt->stop_requested, memory_order_acquire) ||
+                            atomic_load_explicit(&rt->shutdown_requested, memory_order_acquire);
+    bool at_capacity = rt->max_blocking_jobs != 0U &&
+                       atomic_load_explicit(&rt->block_pending, memory_order_relaxed) >= rt->max_blocking_jobs;
+    if (admission_closed || at_capacity || !llam_runtime_note_block_pending(rt, 1U)) {
+        int error = admission_closed ? ECANCELED : (at_capacity ? EAGAIN : errno);
+        pthread_mutex_unlock(&rt->block_lock);
+        errno = error;
+        return -1;
+    }
+    job->next = NULL;
+    if (rt->block_tail != NULL) {
+        rt->block_tail->next = job;
+    } else {
+        rt->block_head = job;
+    }
+    rt->block_tail = job;
+    atomic_fetch_add_explicit(&rt->block_wake_seq, 1U, memory_order_release);
+#if !defined(__linux__) && !LLAM_PLATFORM_WINDOWS
+    if (rt->block_cv_initialized) pthread_cond_signal(&rt->block_cv);
+#endif
+    pthread_mutex_unlock(&rt->block_lock);
+#if defined(__linux__)
+    (void)llam_linux_futex_wake_private(&rt->block_wake_seq, 1U);
+#elif LLAM_PLATFORM_WINDOWS
+    WakeByAddressSingle((PVOID)&rt->block_wake_seq);
+#endif
+    return 0;
+}
+
+/* Caller gives the job an independent argument lifetime and gets completion
+ * through its callback. No worker can dereference the submitting task. */
+int llam_blocking_submit_detached(llam_runtime_t *rt, llam_blocking_fn fn,
+                                   void *arg, void (*complete)(void *, int)) {
+    bool reserved = false;
+    if (llam_async_preempt_block_reserve(rt, &reserved) != 0) return -1;
+    llam_block_job_t *job = llam_block_job_alloc(rt);
+    if (job == NULL) {
+        if (reserved) llam_async_preempt_block_release(rt);
+        return -1;
+    }
+    job->async_slot_reserved = reserved;
+    job->fn = fn;
+    job->arg = arg;
+    job->detached_complete = complete;
+    atomic_store_explicit(&job->state, LLAM_BLOCK_JOB_QUEUED, memory_order_release);
+    if (llam_blocking_enqueue(rt, job) == 0) return 0;
+    int error = errno;
+    llam_block_job_release(rt, job);
+    errno = error;
+    return -1;
+}
+
 /**
  * @brief Run a blocking callback on the runtime blocking-worker pool.
  *
@@ -357,16 +413,8 @@ static LLAM_NOINLINE int llam_blocking_submit_wait(llam_blocking_fn fn, void *ar
      * observe a registered blocking waiter before its job is actually queued. */
     llam_cancel_token_register_task_locked(task);
 
-    pthread_mutex_lock(&rt->block_lock);
-    bool admission_closed = atomic_load_explicit(&rt->stop_requested, memory_order_acquire) ||
-                            atomic_load_explicit(&rt->shutdown_requested, memory_order_acquire);
-    bool at_capacity = rt->max_blocking_jobs != 0U &&
-                       atomic_load_explicit(&rt->block_pending, memory_order_relaxed) >= rt->max_blocking_jobs;
-    if (admission_closed || at_capacity || !llam_runtime_note_block_pending(rt, 1U)) {
-        /* Queue commit and the last block worker's exit decision share this lock. */
-        int saved_errno = admission_closed ? ECANCELED : (at_capacity ? EAGAIN : errno);
-
-        pthread_mutex_unlock(&rt->block_lock);
+    if (llam_blocking_enqueue(rt, job) != 0) {
+        int saved_errno = errno;
         llam_cancel_token_unregister_task_locked(task);
         llam_cancel_token_unlock_task(&cancel_locks);
         task->state = LLAM_TASK_STATE_RUNNING;
@@ -377,26 +425,6 @@ static LLAM_NOINLINE int llam_blocking_submit_wait(llam_blocking_fn fn, void *ar
         errno = saved_errno;
         return -1;
     }
-    job->next = NULL;
-    if (rt->block_tail != NULL) {
-        rt->block_tail->next = job;
-    } else {
-        rt->block_head = job;
-    }
-    rt->block_tail = job;
-    /* Queue state still lives under the mutex; futex only handles worker sleep/wake. */
-    atomic_fetch_add_explicit(&rt->block_wake_seq, 1U, memory_order_release);
-#if !defined(__linux__) && !LLAM_PLATFORM_WINDOWS
-    if (rt->block_cv_initialized) {
-        pthread_cond_signal(&rt->block_cv);
-    }
-#endif
-    pthread_mutex_unlock(&rt->block_lock);
-#if defined(__linux__)
-    (void)llam_linux_futex_wake_private(&rt->block_wake_seq, 1U);
-#elif LLAM_PLATFORM_WINDOWS
-    WakeByAddressSingle((PVOID)&rt->block_wake_seq);
-#endif
     llam_cancel_token_unlock_task(&cancel_locks);
 
     g_llam_tls_shard->metrics.blocking_calls += 1U;

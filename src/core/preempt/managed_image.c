@@ -154,10 +154,12 @@ bool llam_managed_image_same_provider(uintptr_t first, uintptr_t second) {
 static bool runtime_import(uint64_t contract_id, uintptr_t *address, const char **symbol_name) {
     void (*function)(void) = NULL;
     switch (contract_id) {
+#define LLAM_RUNTIME_EMIT_PREVIOUS_CONTRACTS
 #define LLAM_RUNTIME_CONTRACT(id, name, signature, effect) \
     case id: function = (void (*)(void))name; *symbol_name = #name; break;
 #include "managed_runtime_contracts.def"
 #undef LLAM_RUNTIME_CONTRACT
+#undef LLAM_RUNTIME_EMIT_PREVIOUS_CONTRACTS
     default: return false;
     }
     _Static_assert(sizeof(function) == sizeof(*address), "runtime import function-pointer ABI");

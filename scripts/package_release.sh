@@ -39,6 +39,8 @@ preempt_driver_available=0
 preempt_plugin_available=0
 preempt_plugin_explicit=0
 preempt_plugin_source="${LLAM_PREEMPT_PLUGIN_PATH:-${PREEMPT_TOOLING_BUILD_DIR:-build-preempt-tools}/llam_preempt_pass.so}"
+managed_plugin_source="${LLAM_MANAGED_PLUGIN_PATH:-$root_dir/build-managed/llam_managed_pass.so}"
+managed_plugin_available=0
 
 case "$preempt_tooling" in
     off|auto|required) ;;
@@ -420,6 +422,16 @@ elif [ "$preempt_tooling" = "auto" ] && [ "$preempt_plugin_explicit" -eq 1 ]; th
     exit 1
 fi
 
+if [ -n "${LLAM_MANAGED_PLUGIN_PATH:-}" ] || [ -e "$managed_plugin_source" ] || [ -L "$managed_plugin_source" ]; then
+    validate_release_input_file "$managed_plugin_source"
+    validate_release_input_file "$managed_plugin_source.llvm-version"
+    validate_release_input_file "$root_dir/tools/llam-managed-clang"
+    for file in managed_driver.py managed_verify.py managed_runtime_contracts.def; do
+        validate_release_input_file "$root_dir/tools/preempt/$file"
+    done
+    managed_plugin_available=1
+fi
+
 case "$host_os" in
     Darwin)
         require_input "$root_dir/libllam_runtime.$abi_major.dylib"
@@ -522,6 +534,15 @@ fi
 if [ "$preempt_plugin_available" -eq 1 ]; then
     mkdir -p "$stage/lib/llam"
     cp "$preempt_plugin_source" "$stage/lib/llam/llam_preempt_pass.so"
+fi
+if [ "$managed_plugin_available" -eq 1 ]; then
+    mkdir -p "$stage/lib/llam" "$stage/libexec/llam"
+    cp "$managed_plugin_source" "$stage/lib/llam/llam_managed_pass.so"
+    cp "$managed_plugin_source.llvm-version" "$stage/lib/llam/llam_managed_pass.so.llvm-version"
+    cp "$root_dir/tools/llam-managed-clang" "$stage/bin/"
+    for file in managed_driver.py managed_verify.py managed_runtime_contracts.def; do
+        cp "$root_dir/tools/preempt/$file" "$stage/libexec/llam/"
+    done
 fi
 cp -R "$root_dir/docs/." "$stage/docs/"
 cp -R "$root_dir/include/llam" "$stage/include/"

@@ -28,6 +28,52 @@
 
 #include "runtime_internal.h"
 
+/* The owner updates its list while running. A handoff updates the parked
+ * successor's list under the wait-queue lock before publishing completion. */
+static void llam_mutex_link_owner(llam_mutex_t *mutex, llam_task_t *task) {
+    mutex->owned_next = task->owned_mutexes;
+    if (mutex->owned_next != NULL) {
+        mutex->owned_next->owned_prev_link = &mutex->owned_next;
+    }
+    mutex->owned_prev_link = &task->owned_mutexes;
+    task->owned_mutexes = mutex;
+}
+
+static void llam_mutex_unlink_owner(llam_mutex_t *mutex) {
+    *mutex->owned_prev_link = mutex->owned_next;
+    if (mutex->owned_next != NULL) {
+        mutex->owned_next->owned_prev_link = mutex->owned_prev_link;
+    }
+    mutex->owned_next = NULL;
+    mutex->owned_prev_link = NULL;
+}
+
+llam_wait_node_t *llam_mutex_release_locked(llam_mutex_t *mutex) {
+    llam_wait_node_t *node = llam_wait_queue_pop_head(&mutex->waiters);
+
+    llam_mutex_unlink_owner(mutex);
+    if (node != NULL) {
+        llam_mutex_link_owner(mutex, node->task);
+    }
+    /* Publish list updates before another task can acquire an idle mutex. */
+    atomic_store(&mutex->owner, node != NULL ? (uintptr_t)node->task : 0U);
+    return node;
+}
+
+void llam_mutex_abandon_owned(llam_task_t *task) {
+    while (task->owned_mutexes != NULL) {
+        llam_mutex_t *mutex = task->owned_mutexes;
+
+        /* Donation dereferences owner only while this lock is held. Exchanging
+         * the pointer here lets task storage retire without granting access to
+         * a critical section whose owner never finished. */
+        pthread_mutex_lock(&mutex->lock);
+        llam_mutex_unlink_owner(mutex);
+        atomic_store(&mutex->owner, LLAM_MUTEX_OWNER_ABANDONED);
+        pthread_mutex_unlock(&mutex->lock);
+    }
+}
+
 /**
  * @brief Donate waiter priority to a current mutex owner.
  *
@@ -36,6 +82,9 @@
  * owner's base class.
  */
 static void llam_mutex_donate_priority(uintptr_t owner_value, const llam_task_t *waiter) {
+    if (owner_value == LLAM_MUTEX_OWNER_ABANDONED) {
+        return;
+    }
     llam_task_t *owner = (llam_task_t *)owner_value;
     unsigned waiter_class;
     unsigned owner_class;
@@ -83,6 +132,7 @@ int llam_mutex_trylock(llam_mutex_t *mutex) {
     }
 
     if (atomic_compare_exchange_strong(&mutex->owner, &expected, (uintptr_t)g_llam_tls_task)) {
+        llam_mutex_link_owner(mutex, g_llam_tls_task);
         llam_mutex_end_public_op(mutex);
         return 0;
     }
@@ -142,6 +192,7 @@ int llam_mutex_lock_resolved_impl(llam_mutex_t *mutex,
     }
 
     if (atomic_compare_exchange_strong(&mutex->owner, &expected, current)) {
+        llam_mutex_link_owner(mutex, task);
         return 0;
     }
     if (has_deadline && llam_deadline_passed(deadline_ns)) {
@@ -162,6 +213,7 @@ int llam_mutex_lock_resolved_impl(llam_mutex_t *mutex,
     pthread_mutex_lock(&mutex->lock);
     expected = 0U;
     if (atomic_compare_exchange_strong(&mutex->owner, &expected, (uintptr_t)task)) {
+        llam_mutex_link_owner(mutex, task);
         pthread_mutex_unlock(&mutex->lock);
         llam_sync_wait_node_release(shard, node);
         return 0;
@@ -346,12 +398,7 @@ int llam_mutex_unlock(llam_mutex_t *mutex) {
     }
 
     pthread_mutex_lock(&mutex->lock);
-    node = llam_wait_queue_pop_head(&mutex->waiters);
-    if (node != NULL) {
-        atomic_store(&mutex->owner, (uintptr_t)node->task);
-    } else {
-        atomic_store(&mutex->owner, (uintptr_t)0);
-    }
+    node = llam_mutex_release_locked(mutex);
     pthread_mutex_unlock(&mutex->lock);
     atomic_store_explicit(&g_llam_tls_task->task_class,
                           atomic_load_explicit(&g_llam_tls_task->base_task_class, memory_order_acquire),

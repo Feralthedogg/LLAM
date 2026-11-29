@@ -158,7 +158,7 @@ std::string symbolName(const Twine &Name, const DataLayout &DL) {
 // opcode never becomes SAFE because it happens to lack LLVM's call flag.
 bool ordinaryOpcode(StringRef Name, bool Arm) {
     static const Regex ArmProfile(
-        "^((ADD|ADDS|SUB|SUBS)[WX](ri|rs|rx)|"
+        "^((ADD|ADDS|SUB|SUBS)[WX](ri|rs|rx|rx64)|"
         "(AND|ANDS|ORR|EOR|BIC|ORN|EON)[WX](ri|rs)|"
         "(LSLV|LSRV|ASRV|RORV)[WX]r|(UBFM|SBFM|BFM)[WX]ri|EXTR[WX]rri|"
         "(MADD|MSUB)[WX]rrr|(SMADDL|UMADDL|SMSUBL|UMSUBL)rrr|"
@@ -171,16 +171,20 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "LDR(SW|SBW|SBX|SHW|SHX)(ui|roW|roX)|"
         "LDUR(SW|SBW|SBX|SHW|SHX)i|"
         "(LDP|STP)(W|X|S|D|Q)(i|pre|post)|"
+        "LDPSW(i|pre|post)|"
         "(LDAR|STLR)(B|H|W|X)|(LDADD|LDCLR|LDEOR|LDSET|SWP|CAS)(A|L|AL)?[BHWX]|"
         "ADR|ADRP|B|Bcc|CB(NZ|Z)[WX]|TB(NZ|Z)[WX]|HINT|"
         "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN|FMAXNM|FMINNM|FNMUL)[SD]rr|"
-        "(FABS|FNEG|FSQRT)[SD]r|FMOV[SD](r|i)|FMOV[WX][SD]r|FMOV[SD][WX]r|"
+        "(FABS|FNEG|FSQRT)[SD]r|FMOV[SD](r|i|0)|FMOV[WX][SD]r|FMOV[SD][WX]r|"
         "(FCMP|FCMPE)[SD](rr|ri)|FCSEL[SD]rrr|FCVT[SD][SD]r|"
         "(SCVTF|UCVTF)[SD][WX]ri|(FCVTZS|FCVTZU)[WX][SD]r|"
         "(FMADD|FMSUB|FNMADD|FNMSUB)[SD]rrr|"
         "(ADD|SUB|MUL|AND|ORR|EOR|BIC|CMEQ|CMGT|CMHI|SMAX|SMIN|UMAX|UMIN)"
         "v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)|"
         "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN)v(2f32|4f32|2f64)|"
+        "CNTv(8i8|16i8)|(REV16|REV32|REV64)v(8i8|16i8|4i16|8i16|2i32|4i32)|"
+        "(XTN|SQXTN|UQXTN|SQXTUN)(v|v2)(8i8|16i8|4i16|8i16|2i32|4i32)|"
+        "(UZP|ZIP|TRN)[12]v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)|"
         "(DUP|INS|UMOV|SMOV|EXT|MOVI|MVNI|ADDV|ADDP|UADDLV|SADDLV)[A-Za-z0-9_]*|"
         "COPY|KILL|IMPLICIT_DEF)$");
     static const Regex X86Profile(
@@ -199,7 +203,15 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
     return (Arm ? ArmProfile : X86Profile).match(Name);
 }
 
-bool forbiddenRegister(const MachineInstr &MI, const TargetRegisterInfo &TRI, bool Arm) {
+bool sanitizerTrap(const MachineInstr &MI, StringRef Name, bool Arm) {
+    if (!Arm) return Name == "UBSAN_UD1";
+    if (Name != "BRK" || !MI.getOperand(0).isImm()) return false;
+    int64_t Immediate = MI.getOperand(0).getImm();
+    return Immediate >= 0x5500 && Immediate <= 0x55ff;
+}
+
+bool forbiddenRegister(const MachineInstr &MI, const TargetRegisterInfo &TRI,
+                       bool Arm, bool Linux) {
     for (const MachineOperand &Operand : MI.operands()) {
         if (!Operand.isReg() || !Operand.getReg()) continue;
         Register Reg = Operand.getReg();
@@ -210,8 +222,10 @@ bool forbiddenRegister(const MachineInstr &MI, const TargetRegisterInfo &TRI, bo
         // operation; runtime capability admission separately rejects active CET.
         if (!Arm && Name == "SSP" && Operand.isImplicit() && (MI.isCall() || MI.isReturn())) continue;
         if (Arm) {
+            // Linux restores all 31 GPRs from its kernel signal frame.
+            // Darwin and Windows reserve X18 for the platform.
             if (Name.starts_with("Z") || Name.starts_with("P") || Name == "FFR" ||
-                Name == "ZA" || Name == "X18" || Name == "W18") return true;
+                Name == "ZA" || (!Linux && (Name == "X18" || Name == "W18"))) return true;
         } else if (Name.starts_with("YMM") || Name.starts_with("ZMM") ||
                    Name.starts_with("K") || Name.starts_with("TMM") ||
                    Name.starts_with("ST") || Name == "FS" || Name == "GS" ||
@@ -295,14 +309,16 @@ public:
                             Name.contains("LDXP") || Name.contains("STXP"))) {
                     Failure = "live exclusive reservation";
                 }
-                if (MI.isInlineAsm() || forbiddenRegister(MI, TRI, Arm)) Failure = Name.str();
+                if (MI.isInlineAsm() || forbiddenRegister(MI, TRI, Arm, T.isOSLinux())) Failure = Name.str();
                 if (MI.isCall()) {
                     const Function *Target = nullptr;
                     for (const MachineOperand &O : MI.operands()) {
                         if (O.isGlobal()) Target = dyn_cast<Function>(O.getGlobal());
                     }
                     if (callEffect(Target) == LLAM_LLPM2_EFFECT_UNKNOWN) Failure = "unknown native call";
-                } else if (!MI.isReturn() && !ordinaryOpcode(Name, Arm)) Failure = Name.str();
+                } else if (!MI.isReturn() && !sanitizerTrap(MI, Name, Arm) && !ordinaryOpcode(Name, Arm)) {
+                    Failure = Name.str();
+                }
                 if (Arm && (Name.starts_with("LDADD") || Name.starts_with("LDCLR") ||
                     Name.starts_with("LDEOR") || Name.starts_with("LDSET") ||
                     Name.starts_with("SWP") || Name.starts_with("CAS"))) ISA |= LLAM_LLPM2_ISA_LSE;
@@ -310,8 +326,8 @@ public:
         }
         if (Class != LLAM_LLPM2_LEGACY && !Failure.empty()) {
             if (std::getenv("LLAM_MANAGED_REQUIRED") != nullptr) {
-                report_fatal_error(Twine("LLAM final-machine state is unqualified in ") +
-                                   F.getName() + ": " + Failure);
+                reportFatalUsageError(Twine("LLAM final-machine state is unqualified in ") +
+                                      F.getName() + ": " + Failure);
             }
             Class = LLAM_LLPM2_LEGACY;
             Effects |= 1U << LLAM_LLPM2_EFFECT_UNKNOWN;
@@ -347,6 +363,7 @@ public:
                     Kind = LLAM_LLPM2_UNSAFE_STACK;
                 } else if (MI.isReturn()) Kind = LLAM_LLPM2_UNSAFE_NATIVE_ENTRY;
                 else if (MI.isCall()) Kind = LLAM_LLPM2_UNSAFE_FOREIGN;
+                else if (sanitizerTrap(MI, TII.getName(MI.getOpcode()), Arm)) Kind = LLAM_LLPM2_UNSAFE_NO_PREEMPT;
                 if (Class != LLAM_LLPM2_LEGACY) Ranges.push_back({Begin, After, Kind});
                 if (MI.isCall() && Class != LLAM_LLPM2_LEGACY) {
                     const Function *Target = nullptr;

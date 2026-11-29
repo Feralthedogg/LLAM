@@ -424,6 +424,7 @@ function Install-ArchiveContentsFrom {
     Copy-DirectoryIfPresent (Join-Path $ArchiveSourceDir "include") (Join-Path $Prefix "include")
     Copy-DirectoryIfPresent (Join-Path $ArchiveSourceDir "lib") (Join-Path $Prefix "lib")
     Copy-DirectoryIfPresent (Join-Path $ArchiveSourceDir "bin") (Join-Path $Prefix "bin")
+    Copy-DirectoryIfPresent (Join-Path $ArchiveSourceDir "libexec") (Join-Path $Prefix "libexec")
     Copy-DirectoryIfPresent (Join-Path $ArchiveSourceDir "share") (Join-Path $Prefix "share")
     Copy-DirectoryIfPresent (Join-Path $ArchiveSourceDir "docs") (Join-Path $Prefix "share\llam\docs")
     Copy-DirectoryIfPresent (Join-Path $ArchiveSourceDir "examples") (Join-Path $Prefix "share\llam\examples")

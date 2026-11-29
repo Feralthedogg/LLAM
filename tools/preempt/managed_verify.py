@@ -25,6 +25,7 @@ policy and the final loader build identity. Unknown instructions fail closed.
 from __future__ import annotations
 
 import argparse
+import hashlib
 from dataclasses import dataclass, field
 from functools import cache
 import json
@@ -32,6 +33,7 @@ from pathlib import Path
 import re
 import struct
 import subprocess
+import sys
 
 MAGIC = 0x4D504C4C
 PROFILE = 0x4C4C414D17010001
@@ -588,10 +590,11 @@ ARM_SAFE = re.compile(
     r"adr|adrp|b|b\.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|"
     r"fadd|fsub|fmul|fdiv|fmax|fmin|fmaxnm|fminnm|fnmul|fabs|fneg|fsqrt|fmov|"
     r"fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnmadd|fnmsub|"
-    r"dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|"
+    r"dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|"
+    r"xtn2?|sqxtn2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|"
     r"cmeq|cmgt|cmhi|smax|smin|umax|umin)$")
 X86_SAFE = re.compile(
-    r"^((mov|lea|add|adc|sub|sbb|and|or|xor|cmp|test|inc|dec|neg|not|shl|shr|sar|rol|ror|"
+    r"^((mov|lea|add|adc|sub|sbb|and|or|xor|cmp|test|inc|dec|neg|not|shl|shr|shld|shrd|sar|rol|ror|"
     r"imul|mul|idiv|div|xchg|xadd|cmpxchg)[bwlq]?|movabsq|mov[sz](bw|bl|bq|wl|wq|lq)|"
     r"cmpxchg(8b|16b)|cmov[a-z]+|set[a-z]+|push[wq]?|pop[wq]?|j[a-z]+|"
     r"cdq|cqo|cwd|cbw|cwde|cdqe|cltq|cqto|cltd|nop[wql]?|"
@@ -601,11 +604,12 @@ X86_SAFE = re.compile(
     r"(padd|psub|pmul|psll|psrl|psra|pshuf|pack|punpck|pcmpeq|pcmpgt|pmin|pmax)[a-z0-9]+)$")
 
 FORBIDDEN_REGISTERS = re.compile(
-    r"\b(z\d+|p\d+|za|zt\d+|ffr|x18|w18|ymm\d+|zmm\d+|k[0-7]|tmm\d+|"
+    r"\b(z\d+|p\d+|za|zt\d+|ffr|ymm\d+|zmm\d+|k[0-7]|tmm\d+|"
     r"mm[0-7]|st(?:\([0-7]\))?|[cde]r\d+|[cdefgs]s|pkru|ssp)\b")
 
 
-def qualified_instruction(mnemonic: str, operands: str, architecture: int, required_isa: int) -> None:
+def qualified_instruction(mnemonic: str, operands: str, architecture: int,
+                          required_isa: int, native_abi: int = 0) -> None:
     normalized = mnemonic
     if architecture == 1 and normalized.startswith("lock_"):
         normalized = normalized.removeprefix("lock_")
@@ -620,6 +624,9 @@ def qualified_instruction(mnemonic: str, operands: str, architecture: int, requi
     actual_operands = operands.split("<", 1)[0].split("#", 1)[0] if architecture == 1 else operands.split("<", 1)[0]
     require(FORBIDDEN_REGISTERS.search(actual_operands.lower()) is None,
             "unqualified final register/TLS state")
+    if architecture == 2 and native_abi != 1:
+        require(re.search(r"\b[xw]18\b", actual_operands.lower()) is None,
+                "unqualified platform register X18")
     if architecture == 2 and re.fullmatch(r"(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*", normalized):
         require(bool(required_isa & 16), "final LSE instruction lacks its ISA contract")
 
@@ -630,8 +637,17 @@ def branch_instruction(mnemonic: str, architecture: int) -> bool:
     return mnemonic.startswith("j")
 
 
+def sanitizer_trap(mnemonic: str, operands: str, architecture: int) -> bool:
+    if architecture == 1:
+        return mnemonic in ("ud1", "ud1l")
+    if mnemonic != "brk":
+        return False
+    immediate = re.match(r"#(0x[0-9a-f]+|[0-9]+)(?:\s|$)", operands)
+    return immediate is not None and 0x5500 <= int(immediate[1], 0) <= 0x55ff
+
+
 def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], architecture: int,
-                 noreturn_targets: set[int]) -> None:
+                 noreturn_targets: set[int], native_abi: int) -> None:
     """Check every final body byte, including unsafe frame/call/return intervals."""
     if not entry.execution_class:
         return
@@ -650,6 +666,7 @@ def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
         while current is not None and current.end <= pc:
             current = next(ranges, None)
         covered = current is not None and current.begin <= pc and pc + size <= current.end
+        trap = sanitizer_trap(mnemonic, operands, architecture)
         if not covered:
             # LLVM may insert alignment padding between the per-MI witnesses.
             require(mnemonic in ("nop", "nopw", "nopl", "nopq"), "unwitnessed managed body instruction")
@@ -660,13 +677,15 @@ def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
             require(current.kind == 5 and not entry.flags & 4, "unqualified managed body return")
             require(not operands.strip() if architecture == 1 else operands.strip() in ("", "x30", "lr"),
                     "managed return uses an unqualified register/stack adjustment")
+        elif trap:
+            require(current.kind == 7, "sanitizer trap is outside its non-preemptible range")
         else:
-            qualified_instruction(mnemonic, operands, architecture, entry.required_isa)
+            qualified_instruction(mnemonic, operands, architecture, entry.required_isa, native_abi)
             if branch_instruction(mnemonic, architecture):
                 require(not operands.strip().startswith("*"), "indirect managed branch")
                 branches.append(direct_target(operands))
         if pc + size == entry.end:
-            require(mnemonic in ("ret", "retq", "b", "jmp", "jmpq") or
+            require(trap or mnemonic in ("ret", "retq", "b", "jmp", "jmpq") or
                     (pc in calls and calls[pc].target in noreturn_targets),
                     "managed body falls through outside its extent")
         pc += size
@@ -842,7 +861,7 @@ def native_thunk(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
             if mnemonic in ("b", "jmp", "jmpq"):
                 continue
         else:
-            qualified_instruction(mnemonic, operands, architecture, entry.required_isa)
+            qualified_instruction(mnemonic, operands, architecture, entry.required_isa, native_abi)
             if architecture == 2:
                 clean = operands.split("<", 1)[0]
                 parts = re.split(r",\s*(?![^\[]*\])", clean)
@@ -875,6 +894,10 @@ def native_thunk(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
                             registers[destination] = ("slot", base[1] + (int(memory[2], 0) if memory[2] else 0))
                     elif re.match(r"0x[0-9a-fA-F]+", parts[1].strip()):
                         registers[destination] = ("slot", direct_target(parts[1]))
+                elif (mnemonic in ("mov.8b", "mov.16b") and re.fullmatch(r"v\d+,\s*v\d+", clean.strip()) or
+                      mnemonic == "fmov" and re.fullmatch(r"[sd]\d+,\s*[sd]\d+", clean.strip())):
+                    # FP argument/result spills do not define an integer register.
+                    pass
                 elif mnemonic not in ("mov", "add", "sub", "adr", "adrp", "ldr", "ldp", "str", "stp", "cmp", "cmn", "tst", "nop"):
                     # Other qualified operations may define multiple registers
                     # (CAS, pair loads, SIMD lane transfers). Do not infer their
@@ -926,7 +949,8 @@ def runtime_contracts() -> dict[int, tuple[str, int]]:
     contracts = {}
     effects = {"RUNTIME_CRITICAL": 1, "NATIVE_AFFINE": 4}
     for identifier, signature, effect in re.findall(
-            r'^LLAM_RUNTIME_CONTRACT\((\d+),\s*[A-Za-z0-9_]+,\s*"([vpiqfh]+)",\s*([A-Z_]+)\)$', source, re.MULTILINE):
+            r'^LLAM_RUNTIME_(?:PREVIOUS_)?CONTRACT\((\d+),\s*[A-Za-z0-9_]+,\s*"([vpiqfh]+)",\s*([A-Z_]+)\)$',
+            source, re.MULTILINE):
         number = int(identifier)
         require(number not in contracts, "duplicate SDK runtime contract")
         require(effect in effects, "unknown SDK runtime effect")
@@ -951,12 +975,32 @@ def runtime_contract_effect(contract_id: int) -> int:
     return contract[1]
 
 
-def verify(path: Path, objdump: Path, *, seal: bool = False) -> dict:
-    image = read_image(path)
-    require(not image.relocatable, "final verification requires a linked image")
-    require(len(image.build_id) == 16 and any(image.build_id), "linked image has no supported loader build ID")
-    records = parse_records(image, allow_unsealed=seal)
-    nm = objdump.with_name("llvm-nm")
+@dataclass
+class VerificationCodeCache:
+    """Ephemeral cache for verification of changes made by the local signer."""
+
+    key: tuple | None = None
+    instructions: dict[int, tuple[int, str, str]] = field(default_factory=dict)
+    identity: int = 0
+
+    def code(self, path: Path, objdump: Path, image: Image) -> tuple[dict, int]:
+        # Require identical addresses, permissions, and bytes for every
+        # section the decoder or the runtime executable seal can use.
+        sections = tuple(s for s in image.sections if s.executable) + tuple(image.executable_regions)
+        digest = hashlib.sha256()
+        for section in sections:
+            require(section.offset + section.file_size <= len(image.data), "executable bytes outside image")
+            digest.update(memoryview(image.data)[section.offset:section.offset + section.file_size])
+        key = (objdump, image.kind, image.architecture, image.abi, image.base, sections, digest.digest())
+        if self.key != key:
+            self.instructions = decode(path, objdump, image.architecture)
+            self.identity = image.executable_identity()
+            self.key = key
+        return self.instructions, self.identity
+
+
+def verify_anchors(path: Path, objdump: Path, image: Image, records: list[Record]) -> None:
+    nm = objdump.with_name("llvm-nm" + (".exe" if objdump.suffix == ".exe" else ""))
     command = [str(nm), "--defined-only", "--extern-only", "--format=posix", str(path)]
     symbols = dict(image.anchor_symbols)
     if image.kind == "macho":
@@ -981,58 +1025,65 @@ def verify(path: Path, objdump: Path, *, seal: bool = False) -> dict:
                 "image anchor is missing or does not identify its metadata contribution")
         require(image.kind != "elf" or image.anchor_sizes[name] == end - begin,
                 "ELF image anchor size does not cover its metadata contribution")
-    entries = sorted((e for record in records for e in record.entries), key=lambda e: e.begin)
+
+
+def verify_entry_extents(entries: list[Entry]) -> dict[int, Entry]:
     require(all(a.end <= b.begin for a, b in zip(entries, entries[1:])), "cross-record code overlap/ICF")
     extents = [(e.begin, e.end) for e in entries] + [(e.native, e.native_end) for e in entries if e.native_end]
     extents.sort()
     require(all(a[1] <= b[0] for a, b in zip(extents, extents[1:])), "native thunk overlaps another code extent")
     native = {e.native: e for e in entries}
     require(len(native) == len(entries), "duplicate native entry/ICF")
-    decoded = decode(path, objdump, image.architecture)
-    noreturn_targets = {e.native for e in entries if e.flags & 4}
+    return native
+
+
+def verify_ranges(entry: Entry, native: dict[int, Entry], decoded: dict, image: Image) -> int:
     safe_count = 0
-    for entry in entries:
-        managed_body(entry, decoded, image.architecture, noreturn_targets)
-        for r in entry.ranges:
-            require(not any(r.kind == 1 and r.begin <= n < r.end for n, e in native.items() if not e.flags & 1),
-                    "native entry in SAFE")
-            pc = r.begin
-            while pc < r.end:
-                require(pc in decoded, f"range is not on an instruction boundary: 0x{pc:x}")
-                size, mnemonic, operands = decoded[pc]
-                require(pc + size <= r.end, "range ends inside an instruction")
-                if r.kind == 1:
-                    qualified_instruction(mnemonic, operands, image.architecture, entry.required_isa)
-                    safe_count += 1
-                pc += size
-        for call in entry.calls:
-            require(call.site in decoded and decoded[call.site][0] == call.continuation - call.site,
-                    "call boundary changed after certification")
-            mnemonic = decoded[call.site][1]
-            if call.flags & (24 | 32 | 64):
-                require(call.flags & (4 | 64) and mnemonic in ("bl", "blr", "call", "callq"),
-                        "native boundary call is malformed")
-                continue
-            require(mnemonic in ("bl", "call", "callq"), "call record does not describe a direct call")
-            target = native.get(call.target)
-            require(target is not None and target.type_id == call.type_id,
-                    "typed call target is absent from the immutable image")
-            actual_target = re.match(r"\s*0x([0-9a-fA-F]+)\b", decoded[call.site][2])
-            require(actual_target is not None and int(actual_target[1], 16) ==
-                    ((target.body or target.begin) if call.effect == 0 else target.native),
-                    "final call target changed after certification")
-            if call.effect == 0:
-                require(target.execution_class != 0 or (call.flags & 4 and target is entry),
-                        "managed call closure/type is unqualified")
-                require(entry.execution_class != 1 or target.execution_class == 1,
-                        "portable caller reaches native-affine callee")
-            else:
-                require(target.execution_class == 0 and target.effects & (1 << call.effect),
-                        "foreign/runtime bridge effect does not match the call")
-                require(bool(target.flags & 24),
-                        "foreign/runtime call target has no verified bridge protocol")
-        native_thunk(entry, decoded, image.architecture, image.abi)
-    identity = image.executable_identity()
+    for r in entry.ranges:
+        require(not any(r.kind == 1 and r.begin <= n < r.end for n, e in native.items() if not e.flags & 1),
+                "native entry in SAFE")
+        pc = r.begin
+        while pc < r.end:
+            require(pc in decoded, f"range is not on an instruction boundary: 0x{pc:x}")
+            size, mnemonic, operands = decoded[pc]
+            require(pc + size <= r.end, "range ends inside an instruction")
+            if r.kind == 1:
+                qualified_instruction(mnemonic, operands, image.architecture, entry.required_isa, image.abi)
+                safe_count += 1
+            pc += size
+    return safe_count
+
+
+def verify_calls(entry: Entry, native: dict[int, Entry], decoded: dict) -> None:
+    for call in entry.calls:
+        require(call.site in decoded and decoded[call.site][0] == call.continuation - call.site,
+                "call boundary changed after certification")
+        mnemonic = decoded[call.site][1]
+        if call.flags & (24 | 32 | 64):
+            require(call.flags & (4 | 64) and mnemonic in ("bl", "blr", "call", "callq"),
+                    "native boundary call is malformed")
+            continue
+        require(mnemonic in ("bl", "call", "callq"), "call record does not describe a direct call")
+        target = native.get(call.target)
+        require(target is not None and target.type_id == call.type_id,
+                "typed call target is absent from the immutable image")
+        actual_target = re.match(r"\s*0x([0-9a-fA-F]+)\b", decoded[call.site][2])
+        require(actual_target is not None and int(actual_target[1], 16) ==
+                ((target.body or target.begin) if call.effect == 0 else target.native),
+                "final call target changed after certification")
+        if call.effect == 0:
+            require(target.execution_class != 0 or (call.flags & 4 and target is entry),
+                    "managed call closure/type is unqualified")
+            require(entry.execution_class != 1 or target.execution_class == 1,
+                    "portable caller reaches native-affine callee")
+        else:
+            require(target.execution_class == 0 and target.effects & (1 << call.effect),
+                    "foreign/runtime bridge effect does not match the call")
+            require(bool(target.flags & 24),
+                    "foreign/runtime call target has no verified bridge protocol")
+
+
+def write_seal(path: Path, image: Image, records: list[Record], identity: int, seal: bool) -> None:
     if seal:
         updated = bytearray(image.data)
         for record in records:
@@ -1046,19 +1097,56 @@ def verify(path: Path, objdump: Path, *, seal: bool = False) -> dict:
     else:
         require(all(r.flags & 4 and r.build_id == image.build_id and r.executable_identity == identity
                     for r in records), "linked code/build identity does not match its seal")
+
+
+def verify(path: Path, objdump: Path, *, seal: bool = False,
+           code_cache: VerificationCodeCache | None = None) -> dict:
+    image = read_image(path)
+    require(not image.relocatable, "final verification requires a linked image")
+    require(len(image.build_id) == 16 and any(image.build_id), "linked image has no supported loader build ID")
+    records = parse_records(image, allow_unsealed=seal)
+    verify_anchors(path, objdump, image, records)
+    entries = sorted((e for record in records for e in record.entries), key=lambda e: e.begin)
+    native = verify_entry_extents(entries)
+    cache = code_cache if code_cache is not None else VerificationCodeCache()
+    decoded, identity = cache.code(path, objdump, image)
+    noreturn_targets = {e.native for e in entries if e.flags & 4}
+    safe_count = 0
+    for entry in entries:
+        managed_body(entry, decoded, image.architecture, noreturn_targets, image.abi)
+        safe_count += verify_ranges(entry, native, decoded, image)
+        verify_calls(entry, native, decoded)
+        native_thunk(entry, decoded, image.architecture, image.abi)
+    write_seal(path, image, records, identity, seal)
     return {"format": image.kind, "architecture": image.architecture, "build_id": image.build_id.hex(),
             "executable_identity": f"{identity:016x}", "records": len(records), "entries": len(entries),
             "managed_entries": sum(e.execution_class != 0 for e in entries), "safe_instructions": safe_count}
+
+
+def seal_and_verify(path: Path, objdump: Path) -> dict:
+    cache = VerificationCodeCache()
+    report = verify(path, objdump, seal=True, code_cache=cache)
+    if report["format"] == "macho" and sys.platform == "darwin":
+        subprocess.run(["/usr/bin/codesign", "--force", "--sign", "-", str(path)], check=True)
+    # Re-read the signed file and recheck metadata, symbols and the seal.
+    return verify(path, objdump, code_cache=cache)
 
 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("image", type=Path)
     parser.add_argument("--objdump", type=Path, required=True)
-    parser.add_argument("--seal", action="store_true")
+    action = parser.add_mutually_exclusive_group()
+    action.add_argument("--seal", action="store_true")
+    action.add_argument("--seal-and-verify", action="store_true",
+                        help="seal, sign Mach-O on macOS, and verify in one invocation")
     args = parser.parse_args()
     try:
-        print(json.dumps(verify(args.image, args.objdump, seal=args.seal), sort_keys=True))
+        if args.seal_and_verify:
+            report = seal_and_verify(args.image, args.objdump)
+        else:
+            report = verify(args.image, args.objdump, seal=args.seal)
+        print(json.dumps(report, sort_keys=True))
         return 0
     except (VerificationError, OSError, UnicodeError, struct.error, subprocess.SubprocessError) as error:
         parser.exit(1, f"llam-managed-verify: {error}\n")

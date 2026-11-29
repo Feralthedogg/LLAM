@@ -432,6 +432,7 @@ void llam_task_release_resources(llam_task_t *task) {
     if (task == NULL) {
         return;
     }
+    llam_mutex_abandon_owned(task);
     llam_scoped_task_prepare_retire(task);
     llam_cancel_token_unregister_task(task);
     if (task->cancel_token != NULL) llam_cancel_token_release_task_ref(task->cancel_token);

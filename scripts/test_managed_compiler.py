@@ -28,12 +28,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools" / "preempt"))
 from managed_verify import (Call, Entry, VerificationError, abi_hash, decode, native_thunk,
-                            parse_records, read_image, verify)  # noqa: E402
-from managed_driver import parse as parse_invocation  # noqa: E402
+                            parse_records, read_image, seal_and_verify, verify)  # noqa: E402
+from managed_driver import check_toolchain, parse as parse_invocation  # noqa: E402
 
 OPTIONS: argparse.Namespace
 
@@ -171,13 +172,112 @@ class ManagedCompilerTests(unittest.TestCase):
                             for i in range(count)))
 
     def test_link_transforms_and_foreign_plugins_are_refused(self) -> None:
-        for flag in ("-flto", "-ffunction-sections", "-fpass-plugin=other.so", "-Wl,--icf=all",
+        for flag in ("-flto=auto", "-ffunction-sections", "-fpass-plugin=other.so", "-Wl,--icf=all",
                      "-Wl,--gc-sections", "-Wl,-dead_strip", "-fsanitize=thread", "@options.rsp"):
             with self.subTest(flag=flag):
                 output = self.work / "refused.o"
                 result = self.driver("-c", str(ROOT / "tests/fixtures/managed/kernels.c"), flag, "-o", str(output))
                 self.assertNotEqual(result.returncode, 0)
                 self.assertFalse(output.exists())
+
+    def exercise_lto_managed_bitcode_link(self, flag: str) -> None:
+        first = self.work / "lto-caller.c"
+        first.write_text("void llam_managed_native_enter(void) {}\n"
+                         "void llam_managed_native_leave(void) {}\n"
+                         "extern int twice(int); int main(void) { return twice(8) != 16; }\n")
+        second = self.work / "lto-callee.c"
+        second.write_text("int twice(int n) { return n * 2; }\n")
+        obj = self.work / "lto-callee.o"
+        result = self.driver(flag, "-c", str(second), "-o", str(obj))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        output = self.work / "lto-image"
+        result = self.driver(flag, str(first), str(obj), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([str(output)], check=False, timeout=10).returncode, 0)
+        self.assertGreater(verify(output, self.llvm / "llvm-objdump")["managed_entries"], 0)
+
+    def test_full_lto_managed_bitcode_link(self) -> None:
+        self.exercise_lto_managed_bitcode_link("-flto=full")
+
+    def require_matching_lld(self) -> None:
+        if self.image.kind not in ("macho", "elf"):
+            self.skipTest("requires a Mach-O or ELF LLD target")
+        name = "ld64.lld" if self.image.kind == "macho" else "ld.lld"
+        candidate = self.llvm / name
+        linker = str(candidate) if candidate.is_file() else shutil.which(name)
+        if linker is None:
+            self.skipTest("requires LLD matching the managed plugin")
+        try:
+            check_toolchain(self.plugin, (Path(linker),))
+        except VerificationError as error:
+            self.skipTest(str(error))
+
+    def test_thin_lto_managed_bitcode_link(self) -> None:
+        self.require_matching_lld()
+        self.exercise_lto_managed_bitcode_link("-flto=thin")
+
+    def test_safe_folding_keeps_managed_witnesses_distinct(self) -> None:
+        self.require_matching_lld()
+        host = self.work / "folding-host.c"
+        host.write_text(
+            "#define PRIVATE __attribute__((visibility(\"hidden\"), noinline))\n"
+            "PRIVATE int native_left(int x) { return x + 3; }\n"
+            "PRIVATE int native_right(int x) { return x + 3; }\n"
+            "void llam_managed_native_enter(void) {}\n"
+            "void llam_managed_native_leave(void) {}\n"
+            "extern int qualified(int);\n"
+            "int main(int argc, char **argv) { (void)argv;\n"
+            "    return native_left(argc) != native_right(argc) || qualified(argc) != argc * 2; }\n")
+        obj = host.with_suffix(".o")
+        subprocess.run([str(self.llvm / "clang"), *self.native_flags, "-O2", "-faddrsig",
+                        "-ffunction-sections", "-c", str(host), "-o", str(obj)], check=True, timeout=10)
+        managed = self.work / "folding-managed.c"
+        managed.write_text("int qualified(int x) { return x * 2; }\n")
+        output = self.work / "folded"
+        result = self.driver("-fuse-ld=lld", "-Wl,--icf=safe", str(managed), str(obj), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([str(output)], check=False, timeout=10).returncode, 0)
+        symbols = subprocess.check_output([str(self.llvm / "llvm-nm"), str(output)], text=True, timeout=10)
+        addresses = re.findall(r"^([a-f0-9]+)\s+\w\s+_?native_(?:left|right)$", symbols, re.MULTILINE)
+        self.assertEqual(len(addresses), 2)
+        self.assertEqual(addresses[0], addresses[1])
+        verify(output, self.llvm / "llvm-objdump")
+
+    def test_aarch64_intrinsics_and_fixed_simd_profile(self) -> None:
+        if self.image.architecture != 2:
+            self.skipTest("AArch64 opcode profile")
+        output = self.work / "intrinsics"
+        result = self.driver(str(ROOT / "tests/fixtures/managed/intrinsics.c"), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([str(output)], check=False, timeout=10).returncode, 0)
+
+    def test_ubsan_traps_are_never_safe_continuation_pcs(self) -> None:
+        source = self.work / "ubsan.c"
+        source.write_text(
+            "void llam_managed_native_enter(void) {}\n"
+            "void llam_managed_native_leave(void) {}\n"
+            "__attribute__((noinline)) int checked_add(int a, int b) { return a + b; }\n"
+            "int main(int argc, char **argv) { (void)argv; return checked_add(argc, 2) != 3; }\n")
+        output = self.work / "ubsan"
+        flags = ["-fsanitize=undefined", "-fsanitize-trap=undefined"]
+        result = self.driver(*flags, str(source), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([str(output)], check=False, timeout=10).returncode, 0)
+        image = read_image(output)
+        decoded = decode(output, self.llvm / "llvm-objdump", image.architecture)
+        traps = {pc for pc, (_, name, _) in decoded.items() if name in ("brk", "ud1", "ud1l")}
+        ranges = [r for record in parse_records(image) for entry in record.entries for r in entry.ranges]
+        self.assertTrue(any(r.kind == 7 and r.begin in traps for r in ranges))
+        self.assertFalse(any(r.begin in traps for r in ranges if r.kind == 1))
+
+    def test_seal_and_verify_decodes_each_code_image_once(self) -> None:
+        output = self.work / "verify-once"
+        output.write_bytes(self.binary.read_bytes())
+        output.chmod(0o700)
+        with patch("managed_verify.decode", wraps=decode) as decoder:
+            report = seal_and_verify(output, self.llvm / "llvm-objdump")
+        self.assertGreater(report["safe_instructions"], 0)
+        self.assertEqual(decoder.call_count, 1)
 
     def mutation(self, name: str, data: bytes) -> Path:
         path = self.work / name

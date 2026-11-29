@@ -327,8 +327,8 @@ int llam_task_local_set_owned(llam_task_local_key_t key, void *value, llam_task_
     llam_task_t *task = g_llam_tls_task;
     if (task == NULL ||
         (task->managed_execution_class != LLAM_MANAGED_EXECUTION_NATIVE_AFFINE &&
-         (task->managed_catalog != NULL ||
-          atomic_load_explicit(&task->owner_runtime->async_preempt_enabled, memory_order_acquire) != 0U))) {
+         task->managed_catalog == NULL &&
+         atomic_load_explicit(&task->owner_runtime->async_preempt_enabled, memory_order_acquire) != 0U)) {
         errno = ENOTSUP;
         return -1;
     }
@@ -388,8 +388,8 @@ void llam_task_local_cleanup_owned(llam_task_t *task) {
     if (task->managed_execution_class == LLAM_MANAGED_EXECUTION_NATIVE_AFFINE) {
         llam_call_native_affine_cleanup(llam_task_local_cleanup_batch, owned);
     } else {
-        /* Compatibility tasks cannot carry saved compiler/native captures.
-         * Callback reentry is still excluded, and no runtime lock is held. */
+        /* Portable cleanups use the current M and may not block or use
+         * native thread affinity. Exclude capture and callback reentry. */
         llam_managed_native_enter();
         (void)llam_task_local_cleanup_batch(owned);
         llam_managed_native_leave();

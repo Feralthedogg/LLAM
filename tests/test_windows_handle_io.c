@@ -672,7 +672,36 @@ cleanup:
     return failed;
 }
 
-int main(void) {
+static int test_process_capture(void) {
+    char executable[MAX_PATH];
+    DWORD length = GetModuleFileNameA(NULL, executable, (DWORD)sizeof(executable));
+    if (length == 0U || length >= sizeof(executable)) return -1;
+    char payload[] = "value \" quoted \\";
+    char *const argv[] = {executable, (char *)"--process-child", payload, NULL};
+    char stdout_data[sizeof(payload) - 1U];
+    char stderr_data[2];
+    llam_process_capture_t capture = {stdout_data, sizeof(stdout_data), stderr_data, sizeof(stderr_data)};
+    llam_process_result_t info;
+    if (llam_process_output_async(executable, argv, &capture, sizeof(capture), &info, sizeof(info)) != 0)
+        return -1;
+    if (info.kind != LLAM_PROCESS_EXITED || info.code != 7 ||
+        info.stdout_size != sizeof(stdout_data) || info.stderr_size != sizeof(stderr_data) ||
+        info.flags != LLAM_PROCESS_STDERR_TRUNCATED ||
+        memcmp(stdout_data, payload, sizeof(stdout_data)) != 0 ||
+        memcmp(stderr_data, "err", sizeof(stderr_data)) != 0) {
+        errno = EIO;
+        return -1;
+    }
+    return 0;
+}
+
+int main(int argc, char **argv) {
+    if (argc == 3 && strcmp(argv[1], "--process-child") == 0) {
+        fputs(argv[2], stdout);
+        fputs("err", stderr);
+        return 7;
+    }
+    if (test_process_capture() != 0) return fail_errno("process output");
     windows_handle_state_t state;
     llam_runtime_opts_t opts;
     llam_task_t *reader;

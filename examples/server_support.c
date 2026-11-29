@@ -122,9 +122,25 @@ uint16_t chat_parse_port(const char *value, uint16_t default_port) {
     return (uint16_t)port;
 }
 
+unsigned chat_parse_max_clients(const char *value) {
+    char *end = NULL;
+    unsigned long count = 0;
+
+    errno = 0;
+    if (value != NULL && value[0] >= '0' && value[0] <= '9') {
+        count = strtoul(value, &end, 10);
+    }
+    if (errno != 0 || end == NULL || *end != '\0' || count < 1UL || count > 4096UL) {
+        fprintf(stderr, "--max-clients requires an integer from 1 to 4096\n");
+        return 0U;
+    }
+    return (unsigned)count;
+}
+
 void chat_print_usage(const char *program) {
     fprintf(stderr,
-            "usage: %s [--public] [--lossless|--best-effort] [port]\n"
+            "usage: %s [--public] [--max-clients N] [--lossless|--best-effort] [port]\n"
+            "  --max-clients  live connection limit, 1 to 4096 (default 256)\n"
             "  --lossless     block producers when a client outbox is full\n"
             "  --best-effort  drop per-client deliveries when an outbox is full\n",
             program != NULL ? program : "server");

@@ -36,6 +36,7 @@ task handle is consumed by one successful join or one detach.
 | `llam_task_group_create` | Legacy group: explicit child tokens override group cancellation. |
 | `llam_task_group_create_ex` / `llam_runtime_task_group_create_ex` | Opt in to `LLAM_TASK_GROUP_F_LINK_CANCEL`: group OR explicit token. |
 | `llam_task_group_spawn_ex` | Spawn a grouped child with explicit option size. |
+| `llam_task_group_spawn_result_ex` | Return the spawn error number directly and provide the borrowed child handle through an output pointer. |
 | `llam_task_group_spawn` | Convenience grouped spawn wrapper. |
 | `llam_task_group_cancel` | Cancel the group source; external tokens themselves are never cancelled. |
 | `llam_task_group_join` | Join all grouped children. |

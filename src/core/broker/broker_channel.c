@@ -44,8 +44,11 @@ void llam_broker_clear_channels(llam_broker_t *broker) {
 void llam_broker_reclaim_subject_channels(llam_broker_t *broker, uint64_t subject_id) {
     size_t i;
 
-    if (broker == NULL || broker->channels == NULL || subject_id == 0U ||
-        llam_broker_lock(broker) != 0) {
+    if (subject_id == 0U || llam_broker_lock(broker) != 0) {
+        return;
+    }
+    if (!broker->initialized || broker->channels == NULL) {
+        llam_broker_unlock(broker);
         return;
     }
     for (i = 0U; i < LLAM_BROKER_CHANNEL_SLOTS; ++i) {
@@ -101,7 +104,6 @@ int llam_broker_create_channel(llam_broker_t *broker,
         memset(out_token, 0, sizeof(*out_token));
     }
     if (LLAM_UNLIKELY(broker == NULL ||
-                      broker->channels == NULL ||
                       capacity == 0U ||
                       capacity > LLAM_BROKER_CHANNEL_CAPACITY ||
                       rights == 0U ||
@@ -119,7 +121,8 @@ int llam_broker_create_channel(llam_broker_t *broker,
         llam_broker_end_op(broker);
         return -1;
     }
-    if (LLAM_UNLIKELY(!broker->initialized || broker->runtime == NULL)) {
+    if (LLAM_UNLIKELY(!broker->initialized || broker->runtime == NULL ||
+                      broker->channels == NULL)) {
         llam_broker_unlock(broker);
         llam_broker_end_op(broker);
         errno = EINVAL;

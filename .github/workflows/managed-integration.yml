@@ -1,0 +1,83 @@
+# Copyright 2026 Feralthedogg
+# SPDX-License-Identifier: Apache-2.0
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# See LICENSE.
+
+name: Managed SDK integration
+
+on:
+  push:
+    branches: [codex/managed-verifier-ci]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: managed-sdk-integration-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  managed:
+    name: Managed SDK (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x86_64
+            runner: ubuntu-24.04
+            archive: LLVM-23.1.2-Linux-X64.tar.zst
+            digest: 6382de1c1a210ce5a5cc49d18bc8444d137742e7cbf9b19f4ae602bb1ab52534
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            archive: LLVM-23.1.2-Linux-ARM64.tar.zst
+            digest: 143308c82f8e21707be7fdc135d5e0ddd9a46a377ca9f38befc716fd842cb59b
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v6
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential cmake ninja-build python3 zstd liburing-dev libffi-dev libedit-dev libxml2-dev zlib1g-dev libzstd-dev
+      - name: Prepare verified LLVM SDK
+        env:
+          LLAM_LLVM_ARCHIVE: ${{ matrix.archive }}
+          LLAM_LLVM_DIGEST: ${{ matrix.digest }}
+        run: |
+          archive="$(mktemp "$RUNNER_TEMP/llam-llvm.XXXXXX")"
+          trap 'rm -f "$archive"' EXIT
+          curl --fail --location --retry 3 --output "$archive" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.2/$LLAM_LLVM_ARCHIVE"
+          printf '%s  %s\n' "$LLAM_LLVM_DIGEST" "$archive" | sha256sum --check --strict
+          mkdir -p "$RUNNER_TEMP/llam-llvm"
+          zstd --long=30 --decompress --stdout "$archive" | \
+            tar --extract --file - --strip-components=1 --directory "$RUNNER_TEMP/llam-llvm"
+          "$RUNNER_TEMP/llam-llvm/bin/clang" --version
+          printf 'LLAM_LLVM_BIN=%s\n' "$RUNNER_TEMP/llam-llvm/bin" >> "$GITHUB_ENV"
+      - name: Build managed producer, verifier and runtime
+        run: |
+          cmake -S . -B build/managed-integration -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$LLAM_LLVM_BIN/clang" -DCMAKE_CXX_COMPILER="$LLAM_LLVM_BIN/clang++" \
+            -DLLVM_DIR="$LLAM_LLVM_BIN/../lib/cmake/llvm" -DLLAM_MANAGED_TOOLING=required \
+            -DLLAM_PREEMPT_TOOLING=off -DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON
+          cmake --build build/managed-integration --parallel 4 --target \
+            llam_managed_verify llam_managed_pass llam_runtime llam_runtime_shared \
+            llam_preempt_metadata_inspect test_managed_async_compiler test_managed_foreign_internal \
+            test_managed_linux_compiler test_preempt_metadata_v2
+      - name: Verify the managed profile
+        run: |
+          ctest --test-dir build/managed-integration --output-on-failure --timeout 90 --parallel 2 \
+            --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler|linux_compiler)|preempt_metadata_v2)$'

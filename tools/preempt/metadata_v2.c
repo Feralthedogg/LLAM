@@ -136,7 +136,9 @@ uint64_t llam_llpm2_runtime_type_id(uint64_t contract_id, uint16_t architecture,
         (native_abi == LLAM_LLPM2_ABI_WIN64 && architecture != LLAM_PREEMPT_METADATA_ARCH_X86_64)) return 0U;
     switch (contract_id) {
 #define LLAM_RUNTIME_CONTRACT(ID, Name, Signature, Effect) case ID: signature = Signature; break;
+#define LLAM_RUNTIME_EMIT_PREVIOUS_CONTRACTS
 #include "managed_runtime_contracts.def"
+#undef LLAM_RUNTIME_EMIT_PREVIOUS_CONTRACTS
 #undef LLAM_RUNTIME_CONTRACT
     default: return 0U;
     }
@@ -156,7 +158,9 @@ uint64_t llam_llpm2_runtime_type_id(uint64_t contract_id, uint16_t architecture,
 uint16_t llam_llpm2_runtime_effect(uint64_t contract_id) {
     switch (contract_id) {
 #define LLAM_RUNTIME_CONTRACT(ID, Name, Signature, Effect) case ID: return LLAM_LLPM2_EFFECT_##Effect;
+#define LLAM_RUNTIME_EMIT_PREVIOUS_CONTRACTS
 #include "managed_runtime_contracts.def"
+#undef LLAM_RUNTIME_EMIT_PREVIOUS_CONTRACTS
 #undef LLAM_RUNTIME_CONTRACT
     default: return LLAM_LLPM2_EFFECT_UNKNOWN;
     }

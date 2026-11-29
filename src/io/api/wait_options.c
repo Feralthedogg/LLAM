@@ -114,6 +114,7 @@ static void llam_io_scope_end(llam_io_scope_t *scope, int saved_errno) {
     llam_thread_errno_store(saved_errno);
 }
 
+/* Return 1 for a bounded regular-file transfer, 0 for ordinary I/O. */
 static int llam_io_scope_validate_fd(const llam_io_scope_t *scope, llam_fd_t fd) {
 #if LLAM_PLATFORM_POSIX
     if (scope->task != NULL && (llam_task_request_deadline(scope->task) != 0U ||
@@ -121,6 +122,7 @@ static int llam_io_scope_validate_fd(const llam_io_scope_t *scope, llam_fd_t fd)
         struct stat st;
         if (fstat(fd, &st) != 0) return -1;
         if (S_ISSOCK(st.st_mode)) return 0;
+        if (S_ISREG(st.st_mode)) return 1;
         int flags = fcntl(fd, F_GETFL, 0);
         if (flags < 0) return -1;
         if ((!S_ISFIFO(st.st_mode) && !S_ISCHR(st.st_mode)) || (flags & O_NONBLOCK) == 0) {
@@ -152,7 +154,13 @@ static ssize_t llam_scoped_bytes(llam_scoped_endpoint_t endpoint, void *buf, siz
     bool fd_mode = endpoint.kind == LLAM_SCOPED_READ || endpoint.kind == LLAM_SCOPED_WRITE;
 #if LLAM_PLATFORM_POSIX
     llam_fd_t fd = fd_mode ? endpoint.as.fd : (llam_fd_t)endpoint.as.handle;
-    if (llam_io_scope_validate_fd(&scope, fd) != 0) goto done;
+    int kind = llam_io_scope_validate_fd(&scope, fd);
+    if (kind < 0) goto done;
+    if (kind > 0) {
+        bool writing = endpoint.kind == LLAM_SCOPED_WRITE || endpoint.kind == LLAM_SCOPED_HANDLE_WRITE;
+        result = llam_bounded_file_transfer(fd, buf, count, writing);
+        goto done;
+    }
 #else
     if (fd_mode && llam_io_scope_validate_fd(&scope, endpoint.as.fd) != 0) goto done;
 #endif
@@ -294,14 +302,20 @@ static int llam_transfer_all(llam_fd_t fd, void *buf, size_t count, bool writing
     llam_io_scope_t scope;
     if (llam_io_scope_begin(opts, size, &scope) != 0) return -1;
     int result = -1;
-    if (llam_io_scope_validate_fd(&scope, fd) != 0) goto done;
+    int kind = llam_io_scope_validate_fd(&scope, fd);
+    if (kind < 0) goto done;
     while (*progress < count) {
         int error = llam_io_scope_error(scope.task);
         if (error != 0) { llam_thread_errno_store(error); goto done; }
         size_t chunk = count - *progress;
         if (chunk > INT_MAX) chunk = INT_MAX;
         void *current = (unsigned char *)buf + *progress;
-        ssize_t n = writing ? llam_write(fd, current, chunk) : llam_read(fd, current, chunk);
+        ssize_t n;
+#if LLAM_PLATFORM_POSIX
+        if (kind > 0) n = llam_bounded_file_transfer(fd, current, chunk, writing);
+        else
+#endif
+        n = writing ? llam_write(fd, current, chunk) : llam_read(fd, current, chunk);
         if (n < 0) goto done;
         if (n == 0 || (size_t)n > chunk) {
             llam_thread_errno_store(n == 0 ? (writing ? EIO : EPIPE) : EIO);

@@ -74,7 +74,9 @@ is the next [LLVM frontend integration milestone](../project/roadmap.md#llvm-fro
 
 ## Build and link
 
-The managed producer requires LLVM **23.1.2**. Build the runtime and its matching
+The managed producer requires LLVM **23.1.2 or a later 23.1 patch release**.
+The installed producer records the LLVM version it was built against. The
+driver uses tools that match that version. Build the runtime and its matching
 compiler plugin together; see the [build guide](../start/build.md) for platform
 dependencies. A local SDK prefix can be prepared with:
 
@@ -106,9 +108,29 @@ sdk/bin/llam-clang host.o tasks.o \
 | `auto` | `llam-clang`, `llam-managed-clang` | Leaves functions with unknown effects in the legacy class. |
 | `off` | `llam-clang` only | Runs the native compiler. `llam-managed-clang` exits with status 2. |
 
-Both managed modes require the matching plugin and final-image verifier; a missing
-tool is an error. LTO, sanitizer instrumentation, section rewriting and link folding
-are outside this compiler profile and are rejected.
+Both managed modes require the matching plugin and final-image verifier. With
+`-flto=full`, the driver combines the C inputs and standalone LLVM bitcode
+objects, optimizes the combined module, then qualifies and seals the generated
+machine code. On Mach-O and ELF, `-flto=thin` uses an LLD matching the LLVM
+plugin to resolve symbols and optimize each bitcode module. Compile separate
+objects with the same LTO flag used at link time. The driver also accepts `--llam-isel=fast` and
+`--llam-isel=global` on targets where LLVM supports those selectors. Both paths
+use the same final-machine and image checks. UBSan can use
+`-fsanitize=undefined -fsanitize-trap=undefined` on AArch64 and x86_64.
+UBSan traps are excluded from capture. LLD's `-Wl,--icf=safe` can fold native
+code outside managed extents. The final check rejects any overlap of managed
+witnesses. Sanitizer runtimes, section rewriting and unrestricted folding
+require additional profiles.
+
+For separate linking pipelines, `managed_verify.py --seal-and-verify` combines
+sealing, macOS ad hoc signing and verification in one command. It reuses
+decoded instructions only when the code layout and bytes match after signing.
+
+The Linux x86_64 and AArch64 release jobs build and qualify the managed
+producer before including it in the SDK. Local POSIX release packaging reads
+`build-managed/llam_managed_pass.so` or the explicit `LLAM_MANAGED_PLUGIN_PATH`.
+Windows packaging includes the producer in the selected build configuration
+when that configuration provides `llam_managed_pass.dll`.
 
 ## Required compiler and SDK CI
 
@@ -256,7 +278,8 @@ instead leaves that function in the legacy class.
 | API group | Host thread | Compatibility task | Qualified function |
 | --- | --- | --- | --- |
 | Spawn and join, sync, channels, timers, cancellation, byte I/O, owned buffers, DNS, object constructors, stop requests, `llam_runtime_get_resources_ex`, `llam_call_blocking_result`, `llam_now_ns`, `llam_wait_opts_init`, `llam_io_buffer_opts_init` | Per API; see [Threading](../reference/abi/threading.md) | Yes | Yes |
-| Signal sets, `llam_task_local_set_owned` | Signal sets only | Yes | Yes; the function becomes `NATIVE_AFFINE` |
+| Signal sets | Yes | Yes | Yes; the function becomes `NATIVE_AFFINE` |
+| `llam_task_local_set_owned` | `ENOTSUP` | Yes | Yes; a portable task's cleanup must work on any scheduler worker |
 | `llam_call_native_affine_result` | `ENOTSUP` | `ENOTSUP` | Yes; the function becomes `NATIVE_AFFINE` |
 | `llam_poll_fd`, `llam_poll_handle` | Yes | Yes | Rejected: narrow integer ABI |
 | `llam_enter_blocking`, `llam_leave_blocking` | No-op | Yes | Rejected |

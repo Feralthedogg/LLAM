@@ -330,6 +330,24 @@ Copy-Item -LiteralPath $BenchExe -Destination (Join-Path $Stage "bin")
 Copy-Item -LiteralPath @($StaticLib, $SharedImportLib) -Destination (Join-Path $Stage "lib")
 Copy-Item -LiteralPath $SharedDll -Destination (Join-Path $Stage "bin")
 
+$ManagedPlugin = Join-Path $ConfigDir "llam_managed_pass.dll"
+if (Test-Path -LiteralPath $ManagedPlugin) {
+    $PluginDirectory = Join-Path $Stage "lib\llam"
+    $DriverDirectory = Join-Path $Stage "libexec\llam"
+    $Launcher = Join-Path $Root "tools\llam-managed-clang.cmd"
+    New-Item -ItemType Directory -Path $PluginDirectory, $DriverDirectory | Out-Null
+    foreach ($InputPath in @($ManagedPlugin, "$ManagedPlugin.llvm-version", $Launcher, "$Launcher.license")) {
+        Assert-NoReparsePoints $InputPath
+    }
+    Copy-Item -LiteralPath @($ManagedPlugin, "$ManagedPlugin.llvm-version") -Destination $PluginDirectory
+    Copy-Item -LiteralPath @($Launcher, "$Launcher.license") -Destination (Join-Path $Stage "bin")
+    foreach ($Name in @("managed_driver.py", "managed_verify.py", "managed_runtime_contracts.def")) {
+        $InputPath = Join-Path $Root "tools\preempt\$Name"
+        Assert-NoReparsePoints $InputPath
+        Copy-Item -LiteralPath $InputPath -Destination $DriverDirectory
+    }
+}
+
 $Pc = @'
 prefix=${pcfiledir}/../..
 exec_prefix=${prefix}

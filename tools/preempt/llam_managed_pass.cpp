@@ -36,6 +36,7 @@
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
+#include "llvm/Transforms/Utils/LowerMemIntrinsics.h"
 
 #include <cstdlib>
 #include <functional>
@@ -269,6 +270,58 @@ void lowerMemoryIntrinsics(Module &M) {
     }
 }
 
+void lowerMemoryPatterns(Module &M) {
+    SmallVector<MemSetPatternInst *, 8> Patterns;
+    for (Function &F : M) {
+        for (Instruction &I : instructions(F)) {
+            auto *Pattern = dyn_cast<MemSetPatternInst>(&I);
+            if (Pattern != nullptr && !Pattern->isVolatile() &&
+                Pattern->getDestAddressSpace() == 0U &&
+                !M.getDataLayout().getTypeStoreSize(Pattern->getValue()->getType()).isScalable()) {
+                Patterns.push_back(Pattern);
+            }
+        }
+    }
+    for (MemSetPatternInst *Pattern : Patterns) {
+        // Do not leave late target lowering free to introduce a libc call.
+        // LLVM's expansion preserves element count, alignment, and bit layout.
+        expandMemSetPatternAsLoop(Pattern);
+        Pattern->eraseFromParent();
+    }
+}
+
+bool qualifiedIntrinsic(const Function &F) {
+    switch (F.getIntrinsicID()) {
+    case Intrinsic::sadd_with_overflow:
+    case Intrinsic::uadd_with_overflow:
+    case Intrinsic::ssub_with_overflow:
+    case Intrinsic::usub_with_overflow:
+    case Intrinsic::smul_with_overflow:
+    case Intrinsic::umul_with_overflow:
+    case Intrinsic::fshl:
+    case Intrinsic::fshr:
+    case Intrinsic::fabs:
+    case Intrinsic::ubsantrap:
+    case Intrinsic::experimental_cttz_elts:
+    case Intrinsic::experimental_vector_match:
+    case Intrinsic::experimental_vector_extract_last_active:
+        return true;
+    default:
+        break;
+    }
+    StringRef Name = F.getName();
+    return Name.starts_with("llvm.dbg.") || Name.starts_with("llvm.lifetime.") ||
+           Name == "llvm.assume" || Name.starts_with("llvm.fmuladd.") ||
+           Name.starts_with("llvm.threadlocal.address.") || Name.starts_with("llvm.fma.") ||
+           Name.starts_with("llvm.sqrt.") || Name.starts_with("llvm.smax.") ||
+           Name.starts_with("llvm.smin.") || Name.starts_with("llvm.umax.") ||
+           Name.starts_with("llvm.umin.") || Name.starts_with("llvm.uadd.sat.") ||
+           Name.starts_with("llvm.usub.sat.") || Name.starts_with("llvm.sadd.sat.") ||
+           Name.starts_with("llvm.ssub.sat.") || Name.starts_with("llvm.vector.reduce.") ||
+           Name.starts_with("llvm.abs.") || Name.starts_with("llvm.ctpop.") ||
+           Name.starts_with("llvm.ctlz.") || Name.starts_with("llvm.cttz.");
+}
+
 unsigned localEffects(Function &F,
                       const DenseMap<const Function *, std::string> &Annotations,
                       const TargetLibraryInfo &TLI) {
@@ -306,18 +359,7 @@ unsigned localEffects(Function &F,
         } else if (!llam::managedCallMatches(*Call, *Callee)) {
             Effects |= Unknown;
         } else if (Callee->isIntrinsic()) {
-            StringRef Name = Callee->getName();
-            if (!(Name.starts_with("llvm.dbg.") || Name.starts_with("llvm.lifetime.") ||
-                  Name == "llvm.assume" || Name.starts_with("llvm.fmuladd.") ||
-                  Name.starts_with("llvm.threadlocal.address.") ||
-                  Name.starts_with("llvm.fma.") || Name.starts_with("llvm.sqrt.") ||
-                  Name.starts_with("llvm.smax.") || Name.starts_with("llvm.smin.") ||
-                  Name.starts_with("llvm.umax.") || Name.starts_with("llvm.umin.") ||
-                  Name.starts_with("llvm.uadd.sat.") || Name.starts_with("llvm.usub.sat.") ||
-                  Name.starts_with("llvm.sadd.sat.") || Name.starts_with("llvm.ssub.sat.") ||
-                  Name.starts_with("llvm.vector.reduce.") ||
-                  Name.starts_with("llvm.abs.") || Name.starts_with("llvm.ctpop.") ||
-                  Name.starts_with("llvm.ctlz.") || Name.starts_with("llvm.cttz."))) {
+            if (!qualifiedIntrinsic(*Callee)) {
                 Effects |= Unknown;
             }
         } else if (Callee->isDeclaration()) {
@@ -340,6 +382,7 @@ public:
         lowerManagedTargetMarkers(M);
         lowerFiniteIndirectCalls(M);
         lowerMemoryIntrinsics(M);
+        lowerMemoryPatterns(M);
         TargetLibraryInfoImpl LibraryModel(M.getTargetTriple());
         TargetLibraryInfo TLI(LibraryModel);
         auto Annotations = annotations(M);

@@ -287,10 +287,10 @@ static void run_udp_poll_peek_test(windows_iocp_state_t *state) {
         task_fail(state, "udp receiver getsockname failed", errno);
         goto cleanup;
     }
-    rc = sendto(sender, "udp!", 4, 0, (const struct sockaddr *)&recv_addr, (int)sizeof(recv_addr));
+    rc = (int)llam_sendto(sender, "udp!", 4, 0,
+                          (const struct sockaddr *)&recv_addr, (socklen_t)sizeof(recv_addr));
     if (rc != 4) {
-        errno = WSAGetLastError();
-        task_fail(state, "udp sendto failed", errno);
+        task_fail(state, "managed udp sendto failed", errno);
         goto cleanup;
     }
     /*
@@ -309,9 +309,12 @@ static void run_udp_poll_peek_test(windows_iocp_state_t *state) {
         goto cleanup;
     }
     memset(buffer, 0, sizeof(buffer));
-    rc = recvfrom(receiver, buffer, sizeof(buffer), 0, NULL, NULL);
-    if (rc != (int)sizeof(buffer) || memcmp(buffer, "udp!", sizeof(buffer)) != 0) {
-        errno = rc == SOCKET_ERROR ? WSAGetLastError() : EINVAL;
+    struct sockaddr_in peer = {0};
+    socklen_t peer_len = sizeof(peer);
+    rc = (int)llam_recvfrom(receiver, buffer, sizeof(buffer), 0,
+                            (struct sockaddr *)&peer, &peer_len);
+    if (rc != (int)sizeof(buffer) || memcmp(buffer, "udp!", sizeof(buffer)) != 0 ||
+        peer_len != sizeof(peer) || peer.sin_family != AF_INET || peer.sin_port == 0U) {
         task_fail(state, "udp poll consumed or corrupted datagram", errno);
         goto cleanup;
     }

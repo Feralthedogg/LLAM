@@ -254,6 +254,7 @@ typedef struct llam_broker {
     uint64_t next_transport_subject_nonce;
     uint32_t active_ops;
     uint32_t destroy_waiters;
+    size_t lock_users; /* Includes contenders that have not acquired lock yet. */
     bool initialized;
     bool destroying;
     bool lock_initialized;
@@ -283,6 +284,8 @@ void llam_broker_rollback_created_response(llam_broker_t *broker,
                                            const llam_broker_wire_response_t *response,
                                            uint64_t subject_id);
 
+/* The caller owns storage. Initialization/reuse requires every call from the
+ * prior lifetime to have returned, including all concurrent destroy callers. */
 int llam_broker_init(llam_broker_t *broker, const llam_runtime_opts_t *opts, size_t opts_size);
 void llam_broker_destroy(llam_broker_t *broker);
 int llam_broker_begin_op(llam_broker_t *broker);
@@ -290,6 +293,7 @@ int llam_broker_begin_op_subject(llam_broker_t *broker, uint64_t subject_id);
 void llam_broker_end_op(llam_broker_t *broker);
 int llam_broker_lock(llam_broker_t *broker);
 void llam_broker_unlock(llam_broker_t *broker);
+void llam_broker_close_lock(llam_broker_t *broker);
 uint64_t llam_broker_current_subject(const llam_broker_t *broker);
 bool llam_broker_current_thread_has_op(const llam_broker_t *broker);
 

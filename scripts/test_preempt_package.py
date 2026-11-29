@@ -67,7 +67,11 @@ def make_fixture(root: Path, *, with_plugin: bool) -> None:
         "scripts/process_utils.py",
         "scripts/safe_output.py",
         "tools/llam-clang",
+        "tools/llam-managed-clang",
         "tools/preempt/metadata.h",
+        "tools/preempt/managed_driver.py",
+        "tools/preempt/managed_verify.py",
+        "tools/preempt/managed_runtime_contracts.def",
     ):
         copy_file(ROOT / source_name, root / source_name)
 
@@ -139,6 +143,34 @@ def read_package(archive_path: Path, package_root: str) -> dict[str, bytes]:
         return contents
 
 
+def prepare_managed_plugin_fixture(root: Path) -> bytes:
+    plugin = root / "build-managed/llam_managed_pass.so"
+    plugin.parent.mkdir()
+    plugin.write_bytes(b"fixture managed plugin")
+    plugin.with_name(plugin.name + ".llvm-version").write_text("23.1.2\n", encoding="ascii")
+    return plugin.read_bytes()
+
+
+def check_managed_package(root: Path, target: str, archive: Path, contents: dict[str, bytes],
+                          plugin: bytes) -> None:
+    if contents.get("lib/llam/llam_managed_pass.so") != plugin or \
+            contents.get("lib/llam/llam_managed_pass.so.llvm-version") != b"23.1.2\n":
+        raise AssertionError("archive omitted the managed producer or its LLVM version")
+    if "libexec/llam/managed_runtime_contracts.def" not in contents:
+        raise AssertionError("archive omitted the runtime ABI contracts")
+    unpacked = root / "unpacked"
+    unpacked.mkdir()
+    subprocess.run(["tar", "-xf", str(archive), "-C", str(unpacked)], check=True)
+    prefix = root / "installed"
+    installer = unpacked / f"llam-ci-auto-{target}" / "install.sh"
+    subprocess.run(["sh", str(installer), "--prefix", str(prefix), "--force"],
+                   check=True, capture_output=True, text=True)
+    driver = subprocess.run([str(prefix / "bin/llam-managed-clang"), "--help"],
+                            check=True, capture_output=True, text=True)
+    if "usage: llam-managed-clang" not in driver.stdout:
+        raise AssertionError("installed managed driver did not find its verifier")
+
+
 def main() -> int:
     target = target_name()
     linux_x64 = target == "linux-x86_64"
@@ -162,8 +194,10 @@ def main() -> int:
         auto_root = Path(temporary) / "auto-root"
         auto_root.mkdir()
         make_fixture(auto_root, with_plugin=linux_x64)
+        managed_plugin = prepare_managed_plugin_fixture(auto_root)
         auto_archive = package(auto_root, target, "auto", "ci-auto")
         auto_contents = read_package(auto_archive, f"llam-ci-auto-{target}")
+        check_managed_package(auto_root, target, auto_archive, auto_contents, managed_plugin)
         auto_config = auto_contents["share/llam/preempt/tooling.conf"].decode()
         expected_plugin = "available" if linux_x64 else "unavailable"
         if f"tooling_mode=auto" not in auto_config or f"llvm_plugin={expected_plugin}" not in auto_config:
@@ -210,6 +244,6 @@ def main() -> int:
 if __name__ == "__main__":
     try:
         raise SystemExit(main())
-    except (OSError, AssertionError, tarfile.TarError) as error:
+    except (OSError, AssertionError, tarfile.TarError, subprocess.SubprocessError) as error:
         print(f"test_preempt_package: {error}", file=sys.stderr)
         raise SystemExit(1)

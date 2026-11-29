@@ -482,6 +482,8 @@ int llam_wake_handle_wait_ns(int fd, int timeout_ms, uint64_t timeout_ns);
  */
 llam_block_job_t *llam_block_job_alloc(llam_runtime_t *rt);
 void llam_block_job_release(llam_runtime_t *rt, llam_block_job_t *job);
+int llam_blocking_submit_detached(llam_runtime_t *rt, llam_blocking_fn fn,
+                                   void *arg, void (*complete)(void *, int));
 int llam_consume_task_wake_error(llam_task_t *task);
 llam_runtime_t *llam_runtime_default_storage(void);
 typedef void (*llam_runtime_live_iter_fn)(llam_runtime_t *rt, void *arg);

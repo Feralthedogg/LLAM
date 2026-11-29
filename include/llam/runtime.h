@@ -60,7 +60,7 @@ extern "C" {
 #define LLAM_VERSION_PATCH 0U
 
 #define LLAM_ABI_VERSION_MAJOR 2U
-#define LLAM_ABI_VERSION_MINOR 6U
+#define LLAM_ABI_VERSION_MINOR 7U
 /** @brief Packed public ABI version used by dynamic loaders. */
 #define LLAM_ABI_VERSION ((LLAM_ABI_VERSION_MAJOR << 16U) | LLAM_ABI_VERSION_MINOR)
 
@@ -98,6 +98,7 @@ typedef struct llam_local_executor llam_local_executor_t;
 typedef struct llam_future llam_future_t;
 typedef struct llam_value llam_value_t;
 typedef struct llam_mutex llam_mutex_t;
+typedef struct llam_rwlock llam_rwlock_t;
 typedef struct llam_cond llam_cond_t;
 typedef struct llam_channel llam_channel_t;
 typedef struct llam_cancel_token llam_cancel_token_t;
@@ -689,6 +690,8 @@ LLAM_API int llam_runtime_run_handle(llam_runtime_t *runtime);
 LLAM_API llam_channel_t *llam_runtime_channel_create(llam_runtime_t *runtime, size_t capacity);
 LLAM_API llam_mutex_t *llam_runtime_mutex_create(llam_runtime_t *runtime);
 LLAM_API llam_cond_t *llam_runtime_cond_create(llam_runtime_t *runtime);
+/** @brief Create a reader/writer lock owned by the specified runtime. */
+LLAM_API llam_rwlock_t *llam_runtime_rwlock_create(llam_runtime_t *runtime);
 LLAM_API llam_cancel_token_t *llam_runtime_cancel_token_create(llam_runtime_t *runtime);
 LLAM_API llam_task_group_t *llam_runtime_task_group_create(llam_runtime_t *runtime);
 /**
@@ -1032,6 +1035,17 @@ LLAM_API llam_task_t *llam_task_group_spawn_ex(llam_task_group_t *group,
                                       size_t opts_size);
 
 /**
+ * @brief Spawn with the same semantics as ::llam_task_group_spawn_ex.
+ * @return Zero with a borrowed handle in @p out, or the error number directly
+ * with @p out cleared. @p out must be non-NULL.
+ * Calls from a guarded native callback return ENOTSUP before accessing @p out.
+ */
+LLAM_API int llam_task_group_spawn_result_ex(llam_task_group_t *group,
+                                             llam_task_fn fn, void *arg,
+                                             const llam_spawn_opts_t *opts, size_t opts_size,
+                                             llam_task_t **out);
+
+/**
  * @brief Spawn a task owned by a group.
  * @details Reads only the original 32-byte spawn-options prefix. Use
  * ::llam_task_group_spawn_ex to supply local_executor or later option fields.
@@ -1363,9 +1377,9 @@ typedef void (*llam_task_cleanup_fn)(void *value);
  * @details
  * cleanup must be non-NULL for a non-NULL value, must return normally, must not
  * block or call LLAM task/wait APIs. It runs once before completion is published,
- * including after cancellation. Managed imports require NATIVE_AFFINE and retain
- * native-M identity; compatibility tasks use their exit worker without affinity.
- * Portable/expert asynchronous tasks fail ENOTSUP. Plain set cannot
+ * including after cancellation. NATIVE_AFFINE tasks retain native-M identity.
+ * Portable and compatibility tasks use their exit worker and require a
+ * thread-neutral cleanup. Uncertified asynchronous tasks fail ENOTSUP. Plain set cannot
  * overwrite an owned entry; take first to transfer ownership. Key deletion never
  * suppresses an already registered cleanup.
  *
@@ -1525,6 +1539,24 @@ LLAM_API int llam_mutex_trylock(llam_mutex_t *mutex);
  * outside a managed task.
  */
 LLAM_API int llam_mutex_unlock(llam_mutex_t *mutex);
+
+/**
+ * @brief Create a nonrecursive reader/writer lock owned by the current runtime.
+ * Concurrent readers can enter while no writer owns or waits for the lock.
+ * Acquisition and release require LLAM task context. Each task must unlock
+ * before exit. Recursive acquisition and read-to-write upgrade fail EDEADLK.
+ * Try calls fail EBUSY when acquisition would wait; unlock by a nonowner
+ * fails EPERM. Destruction requires no holders or in-flight operations.
+ */
+LLAM_API llam_rwlock_t *llam_rwlock_create(void);
+LLAM_API int llam_rwlock_read_lock(llam_rwlock_t *lock);
+LLAM_API int llam_rwlock_read_until(llam_rwlock_t *lock, uint64_t deadline_ns);
+LLAM_API int llam_rwlock_try_read(llam_rwlock_t *lock);
+LLAM_API int llam_rwlock_write_lock(llam_rwlock_t *lock);
+LLAM_API int llam_rwlock_write_until(llam_rwlock_t *lock, uint64_t deadline_ns);
+LLAM_API int llam_rwlock_try_write(llam_rwlock_t *lock);
+LLAM_API int llam_rwlock_unlock(llam_rwlock_t *lock);
+LLAM_API int llam_rwlock_destroy(llam_rwlock_t *lock);
 
 /** @brief Create a runtime-aware condition variable. */
 LLAM_API llam_cond_t *llam_cond_create(void);

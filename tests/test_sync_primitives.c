@@ -872,6 +872,89 @@ static int init_sync_state(sync_state_t *state) {
     return 0;
 }
 
+typedef struct abandoned_mutex_test {
+    llam_mutex_t *first;
+    llam_mutex_t *second;
+    int result;
+} abandoned_mutex_test_t;
+
+static void abandon_mutexes(void *arg) {
+    abandoned_mutex_test_t *test = arg;
+    if (llam_mutex_lock(test->first) != 0 ||
+        llam_mutex_trylock(test->second) != 0) {
+        test->result = -1;
+    }
+}
+
+static void check_abandoned_mutexes(void *arg) {
+    abandoned_mutex_test_t *test = arg;
+    llam_task_t *owner = llam_spawn(abandon_mutexes, test, NULL);
+    if (owner == NULL || llam_join(owner) != 0 ||
+        llam_mutex_trylock(test->first) != -1 || errno != EBUSY ||
+        llam_mutex_lock_until(test->second, llam_now_ns() + 1000000U) != -1 ||
+        errno != ETIMEDOUT) {
+        test->result = -1;
+    }
+}
+
+static int test_abandoned_mutexes(void) {
+    abandoned_mutex_test_t test = {
+        .first = llam_mutex_create(),
+        .second = llam_mutex_create()
+    };
+    llam_task_t *probe = NULL;
+    if (test.first != NULL && test.second != NULL) {
+        probe = llam_spawn(check_abandoned_mutexes, &test, NULL);
+    }
+    if (probe == NULL || llam_run() != 0 || llam_join(probe) != 0) {
+        test.result = -1;
+    }
+    if (llam_mutex_destroy(test.first) != 0) test.result = -1;
+    if (llam_mutex_destroy(test.second) != 0) test.result = -1;
+    return test.result;
+}
+
+typedef struct rwlock_test {
+    llam_rwlock_t *lock;
+    int result;
+} rwlock_test_t;
+
+static void concurrent_reader(void *arg) {
+    rwlock_test_t *test = arg;
+    if (llam_rwlock_try_write(test->lock) != -1 || errno != EBUSY) {
+        test->result = -1;
+    }
+    if (llam_rwlock_read_lock(test->lock) != 0 || llam_rwlock_unlock(test->lock) != 0) {
+        test->result = -1;
+    }
+}
+
+static void rwlock_task(void *arg) {
+    rwlock_test_t *test = arg;
+    if (llam_rwlock_read_lock(test->lock) != 0) {
+        test->result = -1;
+        return;
+    }
+    if (llam_rwlock_try_write(test->lock) != -1 || errno != EDEADLK) test->result = -1;
+    llam_task_t *reader = llam_spawn(concurrent_reader, test, NULL);
+    if (reader == NULL || llam_join(reader) != 0) test->result = -1;
+    if (llam_rwlock_unlock(test->lock) != 0 ||
+        llam_rwlock_write_until(test->lock, llam_now_ns() + 1000000000U) != 0 ||
+        llam_rwlock_unlock(test->lock) != 0) {
+        test->result = -1;
+    }
+}
+
+static int test_rwlock(void) {
+    rwlock_test_t test = {.lock = llam_rwlock_create()};
+    if (test.lock == NULL) return -1;
+    llam_task_t *task = llam_spawn(rwlock_task, &test, NULL);
+    if (task == NULL || llam_run() != 0 || llam_join(task) != 0) test.result = -1;
+    if (llam_rwlock_destroy(test.lock) != 0 ||
+        llam_rwlock_destroy(test.lock) != -1 || errno != EINVAL) test.result = -1;
+    return test.result;
+}
+
 int main(void) {
     sync_state_t state;
     llam_runtime_opts_t opts;
@@ -940,6 +1023,14 @@ int main(void) {
     if (llam_runtime_init_compat(&opts) != 0) {
         return test_fail_errno("llam_runtime_init_compat failed");
     }
+    if (test_abandoned_mutexes() != 0) {
+        llam_runtime_shutdown();
+        return test_fail("abandoned mutexes did not remain locked and reclaimable");
+    }
+    if (test_rwlock() != 0) {
+        llam_runtime_shutdown();
+        return test_fail("reader/writer lock ownership or concurrent reads failed");
+    }
     if (init_sync_state(&state) != 0) {
         llam_runtime_shutdown();
         return test_fail_errno("sync state initialization failed");
@@ -950,7 +1041,11 @@ int main(void) {
         llam_runtime_shutdown();
         return test_fail_errno("llam_task_group_create failed");
     }
-    if (llam_task_group_spawn(group, group_task, &state, NULL) == NULL ||
+    llam_task_t *child = NULL;
+    if (llam_task_group_spawn_result_ex(NULL, group_task, &state, NULL, 0U, &child) != EINVAL ||
+        child != NULL ||
+        llam_task_group_spawn_result_ex(group, group_task, &state, NULL, 0U, &child) != 0 ||
+        child == NULL ||
         llam_task_group_spawn(group, group_task, &state, NULL) == NULL) {
         (void)llam_task_group_destroy(group);
         destroy_sync_state(&state);

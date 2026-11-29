@@ -136,13 +136,11 @@ int llam_broker_init(llam_broker_t *broker, const llam_runtime_opts_t *opts, siz
             return -1;
         }
     }
-    broker->lock_initialized = true;
     {
         int rc = pthread_cond_init(&broker->idle_cond, NULL);
 
         if (rc != 0) {
             (void)pthread_mutex_destroy(&broker->lock);
-            broker->lock_initialized = false;
             errno = rc;
             return -1;
         }
@@ -154,7 +152,6 @@ int llam_broker_init(llam_broker_t *broker, const llam_runtime_opts_t *opts, siz
         (void)pthread_cond_destroy(&broker->idle_cond);
         broker->idle_cond_initialized = false;
         (void)pthread_mutex_destroy(&broker->lock);
-        broker->lock_initialized = false;
         return -1;
     }
     /*
@@ -169,7 +166,6 @@ int llam_broker_init(llam_broker_t *broker, const llam_runtime_opts_t *opts, siz
         (void)pthread_cond_destroy(&broker->idle_cond);
         broker->idle_cond_initialized = false;
         (void)pthread_mutex_destroy(&broker->lock);
-        broker->lock_initialized = false;
         errno = saved_errno;
         return -1;
     }
@@ -187,7 +183,6 @@ int llam_broker_init(llam_broker_t *broker, const llam_runtime_opts_t *opts, siz
         (void)pthread_cond_destroy(&broker->idle_cond);
         broker->idle_cond_initialized = false;
         (void)pthread_mutex_destroy(&broker->lock);
-        broker->lock_initialized = false;
         errno = ENOMEM;
         return -1;
     }
@@ -199,6 +194,8 @@ int llam_broker_init(llam_broker_t *broker, const llam_runtime_opts_t *opts, siz
     broker->next_task_id = 1U;
     broker->next_transport_subject_nonce = 1U;
     broker->initialized = true;
+    /* Initialization and reuse of caller-owned storage require quiescence. */
+    broker->lock_initialized = true;
     return 0;
 }
 

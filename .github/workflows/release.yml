@@ -39,9 +39,13 @@ jobs:
           - target: linux-x86_64
             runner: ubuntu-24.04
             cc: gcc
+            llvm_archive: LLVM-23.1.2-Linux-X64.tar.zst
+            llvm_sha256: 6382de1c1a210ce5a5cc49d18bc8444d137742e7cbf9b19f4ae602bb1ab52534
           - target: linux-aarch64
             runner: ubuntu-24.04-arm
             cc: gcc
+            llvm_archive: LLVM-23.1.2-Linux-ARM64.tar.zst
+            llvm_sha256: 143308c82f8e21707be7fdc135d5e0ddd9a46a377ca9f38befc716fd842cb59b
           - target: macos-x86_64
             runner: macos-15-intel
             cc: clang
@@ -61,7 +65,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential ca-certificates cmake git python3 xz-utils
+          sudo apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git python3 xz-utils zstd libffi-dev libedit-dev libxml2-dev zlib1g-dev libzstd-dev
 
       - name: Build liburing
         if: runner.os == 'Linux'
@@ -107,6 +111,34 @@ jobs:
           LLAM_STRESS_DYNAMIC_LIVE_POLL_MONITOR_US=1000 \
           ./stress
 
+      - name: Build and qualify Linux managed producer
+        if: runner.os == 'Linux'
+        timeout-minutes: 20
+        env:
+          LLVM_ARCHIVE: ${{ matrix.llvm_archive }}
+          LLVM_SHA256: ${{ matrix.llvm_sha256 }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          archive="$(mktemp "$RUNNER_TEMP/llam-llvm.XXXXXX")"
+          trap 'rm -f "$archive"' EXIT
+          llvm_prefix="$RUNNER_TEMP/llam-llvm"
+          mkdir -p "$llvm_prefix"
+          curl --fail --location --retry 3 --output "$archive" \
+            "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.2/$LLVM_ARCHIVE"
+          printf '%s  %s\n' "$LLVM_SHA256" "$archive" | sha256sum --check --strict
+          zstd --decompress --long=30 --stdout "$archive" | \
+            tar --extract --file - --strip-components=1 --directory "$llvm_prefix"
+          build="$PWD/build/release-managed"
+          cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$llvm_prefix/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$llvm_prefix/bin/clang++" \
+            -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm" \
+            -DLLAM_MANAGED_TOOLING=required -DLLAM_PREEMPT_TOOLING=off
+          cmake --build "$build" --target llam_managed_pass --parallel 2
+          ctest --test-dir "$build" --output-on-failure --no-tests=error -R '^test_managed_compiler$'
+          printf 'LLAM_MANAGED_PLUGIN_PATH=%s\n' "$build/llam_managed_pass.so" >> "$GITHUB_ENV"
+
       - name: Package POSIX release archive
         if: runner.os != 'Windows'
         run: |
@@ -150,6 +182,12 @@ jobs:
           test "$(cat "$tmp/prefix-success/share/llam/VERSION")" = "$package_version"
           test "$(cat "$tmp/prefix-success/share/llam/ABI_MAJOR")" = "2"
           test "$(cat "$tmp/prefix-success/share/llam/LIBRARY_VERSION")" = "$version"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            cmp "$LLAM_MANAGED_PLUGIN_PATH" "$tmp/prefix-success/lib/llam/llam_managed_pass.so"
+            cmp "$LLAM_MANAGED_PLUGIN_PATH.llvm-version" \
+              "$tmp/prefix-success/lib/llam/llam_managed_pass.so.llvm-version"
+            "$tmp/prefix-success/bin/llam-managed-clang" --help
+          fi
           cmp LICENSE "$tmp/prefix-success/share/llam/LICENSE"
           cmp NOTICE \
             "$tmp/prefix-success/share/llam/NOTICE"
@@ -450,12 +488,12 @@ jobs:
             echo "- Explicit-runtime object creation, diagnostics, resource limits and bounded drain."
             echo "- I/O deadline/cancellation options, partial-transfer helpers, linked group cancellation and task results."
             echo "- io_uring on Linux, kqueue on macOS and native Windows x86_64 IOCP support."
-            echo "- Public ABI 2.4 with ABI major 2 retained; first-party Apache-2.0 licensing and preserved third-party notices."
+            echo "- Public ABI major 2, first-party Apache-2.0 licensing and preserved third-party notices."
             echo "- BSD support ends in 3.0.0."
             echo
             echo "## Managed C requirements"
             echo
-            echo "The standard archives contain the runtime SDK. Build the LLVM 23.1.2 managed producer separately using the [managed C guide](https://github.com/${REPOSITORY}/blob/${TAG}/docs/guides/managed-c.md)."
+            echo "Linux archives include the managed producer and verifier. The producer requires LLVM matching its version stamp. To build the producer on other hosts, see the [managed C guide](https://github.com/${REPOSITORY}/blob/${TAG}/docs/guides/managed-c.md)."
             echo "Asynchronous execution requires compiler/image admission and a qualified native profile. Compatibility constructors retain boundary/safepoint preemption. See the [profile matrix](https://github.com/${REPOSITORY}/blob/${TAG}/docs/start/platforms.md) for platform limits."
             echo "The macOS archives are built and tested on macOS 26 (ARM64) and macOS 15 (Intel); validate a source build's deployment target for other macOS versions."
             echo

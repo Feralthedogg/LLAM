@@ -23,7 +23,7 @@ endif()
 project(llam VERSION 3.0.0 LANGUAGES C ASM)
 
 set(LLAM_ABI_VERSION_MAJOR 2)
-set(LLAM_ABI_VERSION_MINOR 6)
+set(LLAM_ABI_VERSION_MINOR 7)
 set(LLAM_LIBRARY_VERSION "${PROJECT_VERSION}")
 
 include(GNUInstallDirs)
@@ -49,7 +49,7 @@ if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_6
 endif()
 option(LLAM_EXPERIMENTAL_ASYNC_PREEMPT
     "Build native async backends; explicit ON also enables experimental platform adapters" ${LLAM_NATIVE_ASYNC_DEFAULT})
-set(LLAM_MANAGED_TOOLING "off" CACHE STRING "Build LLVM 23.1.2 managed C tooling (off, auto, required)")
+set(LLAM_MANAGED_TOOLING "off" CACHE STRING "Build LLVM 23.1 managed C tooling (off, auto, required)")
 set_property(CACHE LLAM_MANAGED_TOOLING PROPERTY STRINGS off auto required)
 if(NOT LLAM_MANAGED_TOOLING MATCHES "^(off|auto|required)$")
     message(FATAL_ERROR "LLAM_MANAGED_TOOLING must be off, auto, or required")
@@ -151,6 +151,7 @@ set(LLAM_RUNTIME_SOURCES
     src/core/registry/registry.c
     src/core/sync/mutex_lifecycle.c
     src/core/sync/mutex.c
+    src/core/sync/rwlock.c
     src/core/base/names.c
     src/core/sched/norm_queue_depth.c
     src/core/sched/norm_queue.c
@@ -235,6 +236,9 @@ set(LLAM_RUNTIME_SOURCES
     src/io/buffer/buffer_registry.c
     src/io/api/blocking_file_ops.c
     src/io/api/blocking_wrappers.c
+    src/io/api/filesystem.c
+    src/io/api/bounded_file.c
+    src/io/api/process.c
     src/io/api/datagram.c
     src/io/api/handle_positional.c
     src/io/api/owned.c
@@ -329,7 +333,7 @@ if(NOT LLAM_MANAGED_TOOLING STREQUAL "off")
     check_language(CXX)
     if(CMAKE_CXX_COMPILER)
         enable_language(CXX)
-        find_package(LLVM 23.1.2 EXACT CONFIG QUIET)
+        find_package(LLVM 23.1.2 CONFIG QUIET)
         if(LLVM_FOUND)
             set(LLAM_MANAGED_PASS_SOURCES
                 tools/preempt/llam_managed_pass.cpp
@@ -354,15 +358,17 @@ if(NOT LLAM_MANAGED_TOOLING STREQUAL "off")
             separate_arguments(LLAM_MANAGED_LLVM_DEFINITIONS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
             target_compile_options(llam_managed_pass PRIVATE ${LLAM_MANAGED_LLVM_DEFINITIONS})
             set(LLAM_MANAGED_PLUGIN_ACTIVE TRUE)
+            file(GENERATE OUTPUT "$<TARGET_FILE:llam_managed_pass>.llvm-version"
+                CONTENT "${LLVM_PACKAGE_VERSION}\n")
             find_program(LLAM_MANAGED_LLC llc HINTS ${LLVM_TOOLS_BINARY_DIR} NO_DEFAULT_PATH)
             if(NOT LLAM_MANAGED_LLC)
-                message(FATAL_ERROR "Managed tooling needs LLVM 23.1.2 llc")
+                message(FATAL_ERROR "Managed tooling needs llc matching LLVM ${LLVM_PACKAGE_VERSION}")
             endif()
         endif()
     endif()
     if(NOT LLAM_MANAGED_PLUGIN_ACTIVE)
         if(LLAM_MANAGED_TOOLING STREQUAL "required")
-            message(FATAL_ERROR "Managed tooling needs LLVM 23.1.2 development files, loadable pass plugins, and C++17")
+            message(FATAL_ERROR "Managed tooling needs LLVM 23.1.2 or later 23.1 development files, loadable pass plugins, and C++17")
         endif()
         message(STATUS "Managed tooling unavailable; no managed compiler profile is advertised")
     endif()
@@ -471,6 +477,25 @@ target_include_directories(llam_preempt_metadata PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/preempt
 )
 set_target_properties(llam_preempt_metadata PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(LLAM_MANAGED_PLUGIN_ACTIVE)
+    add_executable(llam_managed_verify
+        tools/preempt/native/image.cpp tools/preempt/native/metadata.cpp
+        tools/preempt/native/code.cpp tools/preempt/native/thunk.cpp
+        tools/preempt/native/main.cpp)
+    set_target_properties(llam_managed_verify PROPERTIES OUTPUT_NAME "llam-managed-verify"
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(llam_managed_verify SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+    target_compile_options(llam_managed_verify PRIVATE ${LLAM_MANAGED_LLVM_DEFINITIONS})
+    target_link_libraries(llam_managed_verify PRIVATE llam_preempt_metadata)
+    if(TARGET LLVM)
+        target_link_libraries(llam_managed_verify PRIVATE LLVM)
+    else()
+        llvm_map_components_to_libnames(LLAM_VERIFY_LIBS Object MCDisassembler Support
+            AArch64Info AArch64Desc AArch64Disassembler X86Info X86Desc X86Disassembler)
+        target_link_libraries(llam_managed_verify PRIVATE ${LLAM_VERIFY_LIBS})
+    endif()
+endif()
 add_executable(llam_preempt_metadata_inspect tools/preempt/metadata_inspect.c)
 target_link_libraries(llam_preempt_metadata_inspect PRIVATE llam_preempt_metadata)
 add_executable(test_preempt_metadata tests/test_preempt_metadata.c)
@@ -653,10 +678,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(llam_runtime_testhooks PUBLIC uring m)
     target_link_libraries(llam_runtime_profile PUBLIC uring m)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    target_link_libraries(llam_runtime PUBLIC ws2_32 mswsock synchronization advapi32)
-    target_link_libraries(llam_runtime_shared PUBLIC ws2_32 mswsock synchronization advapi32)
-    target_link_libraries(llam_runtime_testhooks PUBLIC ws2_32 mswsock synchronization advapi32)
-    target_link_libraries(llam_runtime_profile PUBLIC ws2_32 mswsock synchronization advapi32)
+    set(LLAM_WINDOWS_LIBRARIES ws2_32 mswsock synchronization advapi32)
+    if(MINGW)
+        # With CMake 4.3, the Windows ASM rules can apply the MSVC .lib
+        # suffix to bare library names even when the C linker is GNU.
+        list(TRANSFORM LLAM_WINDOWS_LIBRARIES PREPEND "-l")
+    endif()
+    target_link_libraries(llam_runtime PUBLIC ${LLAM_WINDOWS_LIBRARIES})
+    target_link_libraries(llam_runtime_shared PUBLIC ${LLAM_WINDOWS_LIBRARIES})
+    target_link_libraries(llam_runtime_testhooks PUBLIC ${LLAM_WINDOWS_LIBRARIES})
+    target_link_libraries(llam_runtime_profile PUBLIC ${LLAM_WINDOWS_LIBRARIES})
 endif()
 
 set(LLAM_POSIX_EXAMPLE_EXCLUDE)
@@ -2485,8 +2516,17 @@ if(LLAM_MANAGED_PLUGIN_ACTIVE)
     install(TARGETS llam_managed_pass
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/llam COMPONENT PreemptTools
         RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/llam COMPONENT PreemptTools)
-    install(PROGRAMS tools/llam-managed-clang
-        DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
+    install(FILES "$<TARGET_FILE:llam_managed_pass>.llvm-version"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/llam COMPONENT PreemptTools)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        install(PROGRAMS tools/llam-managed-clang.cmd
+            DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
+        install(FILES tools/llam-managed-clang.cmd.license
+            DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
+    else()
+        install(PROGRAMS tools/llam-managed-clang
+            DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
+    endif()
     install(FILES tools/preempt/managed_driver.py tools/preempt/managed_verify.py
         tools/preempt/managed_runtime_contracts.def
         DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/llam COMPONENT PreemptTools)

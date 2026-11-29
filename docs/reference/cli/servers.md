@@ -21,6 +21,7 @@ LLAM_CHAT_LOSSLESS=1 ./server 7777
 | Option | Meaning |
 | --- | --- |
 | `--public` | Bind on the public interface instead of the local default. |
+| `--max-clients N` | Limit live clients to `N` (`1..4096`, default `256`). Further connections are closed before client tasks or outboxes are created. |
 | `--lossless` | Apply producer backpressure when a client outbox is full. |
 | `--best-effort` | Drop per-client deliveries when a client outbox is full. |
 | `-h`, `--help` | Print usage. |

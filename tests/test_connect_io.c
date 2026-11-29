@@ -26,10 +26,17 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <netinet/in.h>
+#include <stdbool.h>
 #include <stdatomic.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <time.h>
 #include <unistd.h>
+#if defined(__APPLE__)
+#include <sys/time.h>
+#endif
 
 typedef struct connect_state {
     int listener_fd;
@@ -604,6 +611,69 @@ static int test_managed_connect_success_and_invalid(void) {
     return 0;
 }
 
+#if defined(__APPLE__)
+typedef struct blocking_send_case {
+    int fd;
+    int error;
+    uint64_t elapsed_ns;
+} blocking_send_case_t;
+
+static void blocking_send_task(void *argument) {
+    static const char bytes[65536] = {0};
+    blocking_send_case_t *test = argument;
+    const uint64_t start = llam_now_ns();
+    const uint64_t deadline = start + UINT64_C(100000000);
+    size_t sent = 0U;
+    while (sent < 8U * 1024U * 1024U) {
+        ssize_t result = llam_write_until(test->fd, bytes, sizeof(bytes), deadline);
+        if (result <= 0) {
+            test->error = result < 0 ? errno : 0;
+            test->elapsed_ns = llam_now_ns() - start;
+            return;
+        }
+        sent += (size_t)result;
+    }
+}
+
+static int test_managed_blocking_send_deadline(void) {
+    int listener = -1, peer = -1, failed = 1;
+    blocking_send_case_t test = {.fd = -1};
+    struct sockaddr_storage address;
+    socklen_t length;
+    const int small_buffer = 4096;
+    const struct timeval watchdog = {.tv_sec = 1};
+    if (make_loopback_listener(&listener, &address, &length) != 0) goto done;
+    test.fd = socket(AF_INET, SOCK_STREAM, 0);
+    if (test.fd < 0 ||
+        setsockopt(test.fd, SOL_SOCKET, SO_SNDBUF, &small_buffer, sizeof(small_buffer)) != 0 ||
+        setsockopt(test.fd, SOL_SOCKET, SO_SNDTIMEO, &watchdog, sizeof(watchdog)) != 0 ||
+        connect(test.fd, (struct sockaddr *)&address, length) != 0) goto done;
+    peer = accept(listener, NULL, NULL);
+    if (peer < 0) goto done;
+    const int initial_flags = fcntl(test.fd, F_GETFL, 0);
+    if (initial_flags < 0 || (initial_flags & O_NONBLOCK) != 0) goto done;
+
+    llam_runtime_opts_t options = {.deterministic = 1U};
+    if (llam_runtime_init_compat(&options) != 0) goto done;
+    if (llam_spawn(blocking_send_task, &test, NULL) != NULL && llam_run() == 0) {
+        int final_flags = fcntl(test.fd, F_GETFL, 0);
+        if (test.error == ETIMEDOUT && test.elapsed_ns < UINT64_C(750000000) &&
+            final_flags >= 0 && (final_flags & O_NONBLOCK) == 0) {
+            failed = 0;
+        } else {
+            fprintf(stderr, "[test_connect_io] TCP send errno=%d elapsed=%llu ns flags=%x->%x\n",
+                    test.error, (unsigned long long)test.elapsed_ns, initial_flags, final_flags);
+        }
+    }
+    llam_runtime_shutdown();
+done:
+    close_if_valid(&peer);
+    close_if_valid(&test.fd);
+    close_if_valid(&listener);
+    return failed ? test_fail("blocking TCP send missed its deadline or changed descriptor flags") : 0;
+}
+#endif
+
 static void datagram_receiver_task(void *arg) {
     datagram_state_t *state = arg;
     llam_io_buffer_t *buffer = NULL;
@@ -1046,10 +1116,153 @@ done:
 #endif
 }
 
+typedef struct file_api_test {
+    char source[128];
+    char destination[128];
+    char subdir[128];
+    const char *directory;
+    int result;
+} file_api_test_t;
+
+static int test_file_data(const char *path) {
+    llam_handle_t file;
+    if (llam_open_async(path, O_CREAT | O_EXCL | O_RDWR, 0600U, &file) != 0) return -1;
+    char data[4] = {0};
+    uint64_t deadline = llam_now_ns() + 1000000000U;
+    int result = -1;
+    if (llam_write_until((llam_fd_t)file, "data", 4U, deadline) == 4 &&
+        llam_ftruncate_async(file, 2U) == 0 &&
+        llam_fsync_async(file) == 0 &&
+        llam_flock_async(file, LLAM_FLOCK_EXCLUSIVE | LLAM_FLOCK_NONBLOCK) == 0 &&
+        llam_flock_async(file, LLAM_FLOCK_UNLOCK) == 0 &&
+        lseek((int)file, 0, SEEK_SET) == 0 &&
+        llam_read_until((llam_fd_t)file, data, sizeof(data), deadline) == 2 &&
+        memcmp(data, "da", 2U) == 0) {
+        result = 0;
+    }
+    if (llam_close_handle(file) != 0) result = -1;
+    return result;
+}
+
+typedef struct occupied_file_pool {
+    atomic_bool entered;
+    atomic_bool release;
+    int result;
+} occupied_file_pool_t;
+
+static void *occupy_file_pool(void *arg) {
+    occupied_file_pool_t *pool = arg;
+    atomic_store_explicit(&pool->entered, true, memory_order_release);
+    const struct timespec interval = {.tv_nsec = 1000000L};
+    while (!atomic_load_explicit(&pool->release, memory_order_acquire)) {
+        nanosleep(&interval, NULL);
+    }
+    return NULL;
+}
+
+static void file_pool_task(void *arg) {
+    occupied_file_pool_t *pool = arg;
+    void *ignored;
+    pool->result = llam_call_blocking_result(occupy_file_pool, pool, &ignored);
+}
+
+static int test_file_deadline(const char *path) {
+    llam_handle_t file;
+    if (llam_open_async(path, O_RDWR, 0U, &file) != 0) return -1;
+    occupied_file_pool_t pool = {0};
+    llam_task_t *holder = llam_spawn(file_pool_task, &pool, NULL);
+    int result = -1;
+    if (holder != NULL) {
+        uint64_t enter_by = llam_now_ns() + 1000000000U;
+        while (!atomic_load_explicit(&pool.entered, memory_order_acquire) && llam_now_ns() < enter_by)
+            llam_yield();
+        if (atomic_load_explicit(&pool.entered, memory_order_acquire) &&
+            llam_write_until((llam_fd_t)file, "skip", 4U, llam_now_ns() + 10000000U) == -1 &&
+            errno == ETIMEDOUT) {
+            result = 0;
+        }
+        atomic_store_explicit(&pool.release, true, memory_order_release);
+        if (llam_join(holder) != 0 || pool.result != 0) result = -1;
+        /* With one blocking worker this stat is ordered after the timed-out
+         * request. An abandoned queued write must not extend the file. */
+        llam_file_stat_t stat;
+        if (llam_stat_path_ex(path, &stat, sizeof(stat)) != 0 || stat.size != 2U) result = -1;
+    }
+    if (llam_close_handle(file) != 0) result = -1;
+    return result;
+}
+
+static int test_directory_operations(file_api_test_t *test) {
+    char names[32] = {0};
+    size_t required = 0U;
+    if (llam_mkdir_async(test->subdir, 0700U) != 0 ||
+        llam_rename_async(test->source, test->destination) != 0 ||
+        llam_readdir_async(test->directory, NULL, 0U, &required) != -1 ||
+        errno != ERANGE || required != sizeof("child") + sizeof("final") ||
+        llam_readdir_async(test->directory, names, sizeof(names), &required) != 0 ||
+        required != sizeof("child") + sizeof("final") ||
+        llam_unlink_async(test->destination) != 0) {
+        return -1;
+    }
+    return memcmp(names, "child\0final", required) == 0 ||
+           memcmp(names, "final\0child", required) == 0 ? 0 : -1;
+}
+
+static int test_process_capture(void) {
+    char *const argv[] = {(char *)"sh", (char *)"-c",
+        (char *)"printf output; printf errors >&2; exit 7", NULL};
+    char output[6];
+    char errors[3];
+    llam_process_capture_t capture = {output, sizeof(output), errors, sizeof(errors)};
+    llam_process_result_t status;
+    if (llam_process_output_async("/bin/sh", argv, &capture, sizeof(capture), &status, sizeof(status)) != 0)
+        return -1;
+    return status.kind == LLAM_PROCESS_EXITED && status.code == 7 &&
+           status.stdout_size == sizeof(output) && status.stderr_size == sizeof(errors) &&
+           status.flags == LLAM_PROCESS_STDERR_TRUNCATED &&
+           memcmp(output, "output", sizeof(output)) == 0 && memcmp(errors, "err", sizeof(errors)) == 0
+           ? 0 : -1;
+}
+
+static void file_api_task(void *arg) {
+    file_api_test_t *test = arg;
+    if (test_file_data(test->source) != 0 ||
+        test_file_deadline(test->source) != 0 ||
+        test_directory_operations(test) != 0 ||
+        test_process_capture() != 0) test->result = -1;
+}
+
+static int test_posix_offloaded_io(void) {
+    char directory[] = "./llam-fs-XXXXXX";
+    if (mkdtemp(directory) == NULL) return -1;
+    file_api_test_t test = {.directory = directory, .result = -1};
+    (void)snprintf(test.source, sizeof(test.source), "%s/source", directory);
+    (void)snprintf(test.destination, sizeof(test.destination), "%s/final", directory);
+    (void)snprintf(test.subdir, sizeof(test.subdir), "%s/child", directory);
+    llam_runtime_opts_t opts = {.deterministic = 1U, .blocking_worker_count = 1U};
+    if (llam_runtime_init_compat(&opts) == 0) {
+        llam_task_t *task = llam_spawn(file_api_task, &test, NULL);
+        if (task != NULL) {
+            test.result = 0;
+            if (llam_run() != 0 || llam_join(task) != 0) test.result = -1;
+        }
+        llam_runtime_shutdown();
+    }
+    (void)unlink(test.source);
+    (void)unlink(test.destination);
+    (void)rmdir(test.subdir);
+    (void)rmdir(directory);
+    return test.result == 0 ? 0 : test_fail("POSIX filesystem or subprocess operation failed");
+}
+
 int main(void) {
+#if defined(__APPLE__)
+    if (test_managed_blocking_send_deadline() != 0) return 1;
+#endif
     if (test_invalid_direct_connect() != 0 ||
         test_invalid_direct_accept_address_pair() != 0 ||
         test_direct_connect_success() != 0 ||
+        test_posix_offloaded_io() != 0 ||
         test_managed_connect_success_and_invalid() != 0 ||
         test_managed_datagram_send_recv() != 0 ||
         test_managed_datagram_shared_readiness_retry() != 0 ||

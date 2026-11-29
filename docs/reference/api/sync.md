@@ -18,6 +18,17 @@ primitives park managed tasks instead of blocking worker threads.
 | `llam_cond_signal` | Wake one condition waiter. |
 | `llam_cond_broadcast` | Wake all condition waiters. |
 
+## Reader/writer locks
+
+| API | Purpose |
+| --- | --- |
+| `llam_rwlock_create` / `llam_runtime_rwlock_create` | Create a reader/writer lock for the current or specified runtime. |
+| `llam_rwlock_destroy` | Destroy a lock after its holders and waiters have drained. |
+| `llam_rwlock_read_lock` / `llam_rwlock_read_until` | Acquire shared access, with an optional absolute deadline. |
+| `llam_rwlock_write_lock` / `llam_rwlock_write_until` | Acquire exclusive access, with an optional absolute deadline. |
+| `llam_rwlock_try_read` / `llam_rwlock_try_write` | Attempt acquisition without parking. |
+| `llam_rwlock_unlock` | Release the calling task's acquisition. |
+
 ## Channels and select
 
 | API | Purpose |
