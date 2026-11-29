@@ -341,8 +341,8 @@ if(NOT LLAM_MANAGED_TOOLING STREQUAL "off")
             if(TARGET LLVM)
                 add_library(llam_managed_pass MODULE ${LLAM_MANAGED_PASS_SOURCES})
                 target_link_libraries(llam_managed_pass PRIVATE LLVM)
-            elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND LLVM_ENABLE_PLUGINS)
-                # Official ELF tools may link LLVM statically and export their
+            elseif(UNIX AND LLVM_ENABLE_PLUGINS)
+                # Official tools may link LLVM statically and export their
                 # plugin API. Use LLVM's module rules without embedding a second
                 # LLVM registry in the plugin.
                 list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}")
@@ -550,14 +550,16 @@ if(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
             src/core/context/async_context_darwin_x86_64.c
             src/asm/darwin/x86_64/async_context_x86_64.S)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
-           LLAM_TARGET_PROCESSOR MATCHES "x86_64|amd64|AMD64" AND NOT MSVC)
-        # Default-off Win64 backend and private PE metadata collector.
+           LLAM_TARGET_PROCESSOR MATCHES "x86_64|amd64|AMD64")
         add_compile_definitions(LLAM_EXPERIMENTAL_ASYNC_PREEMPT=1)
         list(APPEND LLAM_RUNTIME_SOURCES
             src/core/context/windows_async_lifetime.c
-            src/core/context/windows_async_pe_metadata.c
-            src/asm/windows/x86_64/windows_async_transition.S
-        )
+            src/core/context/windows_async_pe_metadata.c)
+        if(MSVC)
+            list(APPEND LLAM_RUNTIME_SOURCES src/asm/windows/x86_64/windows_async_transition.asm)
+        else()
+            list(APPEND LLAM_RUNTIME_SOURCES src/asm/windows/x86_64/windows_async_transition.S)
+        endif()
     else()
         message(STATUS "LLAM_EXPERIMENTAL_ASYNC_PREEMPT is unsupported on this target; async test will skip")
     endif()

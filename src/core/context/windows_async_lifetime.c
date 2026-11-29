@@ -42,7 +42,7 @@
  */
 static LLAM_NORETURN void llam_windows_async_uncertain_transaction(void) {
     RaiseFailFastException(NULL, NULL, FAIL_FAST_GENERATE_EXCEPTION_ADDRESS);
-    __builtin_unreachable();
+    abort();
 }
 
 enum {

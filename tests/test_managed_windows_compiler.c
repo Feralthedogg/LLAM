@@ -57,9 +57,18 @@ typedef struct quantum_probe {
     int result;
 } quantum_probe_t;
 
+static unsigned fixture_atomic_load(unsigned *word) {
+#if defined(_MSC_VER)
+    _Static_assert(sizeof(unsigned) == sizeof(LONG), "fixture's 32-bit atomics");
+    return (unsigned)InterlockedCompareExchange((volatile LONG *)word, 0, 0);
+#else
+    return __atomic_load_n(word, __ATOMIC_ACQUIRE);
+#endif
+}
+
 static DWORD WINAPI observe_quantum(void *argument) {
     quantum_probe_t *probe = argument;
-    while (!__atomic_load_n(&probe->work->started, __ATOMIC_ACQUIRE)) {
+    while (fixture_atomic_load(&probe->work->started) == 0U) {
         if (atomic_load_explicit(&probe->cancel, memory_order_acquire) != 0U) return 0U;
         Sleep(1U);
     }
@@ -87,8 +96,8 @@ int main(int argc, char **argv) {
     llam_task_t *tasks[3] = {0};
     llam_task_fn cpu = NULL, observer = NULL;
     llam_managed_cpu_workload_t work[2] = {
-        {.iterations = 200000000U, .seed = 11U},
-        {.iterations = 200000000U, .seed = 29U}
+        {.iterations = 200000000U, .seed = 11U, .await_observer = 1U},
+        {.iterations = 200000000U, .seed = 29U, .await_observer = 1U}
     };
     llam_managed_cpu_observation_t observation = {.first = &work[0], .second = &work[1]};
     HMODULE module = NULL, original_module = NULL;
@@ -103,6 +112,7 @@ int main(int argc, char **argv) {
         else path = argv[i];
     }
     if (path == NULL) return 2;
+    report_native_profile();
     completed = CreateEventA(NULL, TRUE, FALSE, NULL);
     CHECK(completed != NULL);
     deadline = CreateThread(NULL, 0U, deadline_thread, completed, 0U, NULL);
@@ -123,9 +133,7 @@ int main(int argc, char **argv) {
     if (affine || automatic) {
         CHECK(llam_runtime_create_managed(&options, sizeof(options), &preemption, sizeof(preemption), &runtime) == 0);
     } else {
-        int created = llam_runtime_create(&options, sizeof(options), &runtime);
-        if (created != 0) report_native_profile();
-        CHECK(created == 0);
+        CHECK(llam_runtime_create(&options, sizeof(options), &runtime) == 0);
     }
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0);
     CHECK(info.registered_modules != 0U && info.registered_entries >= 3U &&
@@ -169,7 +177,7 @@ int main(int argc, char **argv) {
     for (unsigned i = 0U; i < 2U; ++i) {
         unsigned long long n = work[i].iterations;
         unsigned long long expected = n * (3U * work[i].seed + 7U) + 3U * (n * (n - 1U) / 2U);
-        CHECK(work[i].result == expected && __atomic_load_n(&work[i].finished, __ATOMIC_ACQUIRE) == 1U);
+        CHECK(work[i].result == expected && fixture_atomic_load(&work[i].finished) == 1U);
     }
     for (unsigned i = 0U; i < 3U; ++i) {
         CHECK(llam_join(tasks[i]) == 0);

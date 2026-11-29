@@ -132,6 +132,34 @@ jobs:
             --llam-build build/managed-integration --llvm-bin "$LLAM_LLVM_BIN" \
             --scratch "$RUNNER_TEMP" --test native
 
+  darwin-arm64:
+    name: Native macOS ARM64 managed SDK
+    runs-on: macos-26
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@v6
+      - name: Build and exercise the native producer and installed SDK
+        run: |
+          set -euo pipefail
+          archive="$(mktemp "$RUNNER_TEMP/llam-llvm.XXXXXX")"
+          trap 'rm -f "$archive"' EXIT
+          llvm="$RUNNER_TEMP/llam-llvm"
+          mkdir -p "$llvm"
+          curl --fail --location --retry 3 --output "$archive" \
+            https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.2/LLVM-23.1.2-macOS-ARM64.tar.xz
+          printf 'd7c26fc6177e42842e2d1ffaad31aec057c56a924392b1a23d830abe2c5d53b1  %s\n' "$archive" | shasum -a 256 --check
+          tar -xf "$archive" --strip-components=1 -C "$llvm"
+          build=build/managed-darwin-arm64
+          cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 \
+            -DLLVM_DIR="$llvm/lib/cmake/llvm" -DLLAM_MANAGED_TOOLING=required
+          cmake --build "$build" --parallel 4 --target \
+            llam_managed_verify llam_managed_pass llam_runtime llam_runtime_shared \
+            llam_preempt_metadata_inspect test_managed_async_compiler test_execution_controls \
+            demo stress bench server server_lossless server_flood
+          ctest --test-dir "$build" --output-on-failure --no-tests=error \
+            -R '^test_(managed_(native_verify|sdk|async_compiler)|local_executor_native|portable_child_progress)$'
+
   darwin-intel:
     name: Native macOS Intel runtime
     runs-on: macos-15-intel
@@ -208,4 +236,21 @@ jobs:
             /export:managed_image_cpu_observer /export:managed_image_leaf \
             "$build/managed-cpu.obj" "$build/libllam_runtime_shared.dll.a"
           "$LLAM_MANAGED_NATIVE_VERIFY" --seal-and-verify "$build/managed-cpu.dll"
+          "$build/test_managed_windows_compiler.exe" "$(cygpath -am "$build/managed-cpu.dll")"
+      - name: Build the async runtime with Visual Studio and MASM
+        shell: pwsh
+        run: |
+          cmake -S . -B build/windows-msvc -G "Visual Studio 17 2022" -A x64 -DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          cmake --build build/windows-msvc --config Release --parallel 4 --target test_managed_windows_compiler
+      - name: Interrupt and restore the PE fixture with the Visual Studio runtime
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          build=build/windows-msvc/Release
+          MSYS2_ARG_CONV_EXCL='*' lld-link /dll /noentry /debug /opt:noicf /machine:x64 \
+            "/out:$build/managed-cpu.dll" /export:managed_image_cpu_task \
+            /export:managed_image_cpu_observer /export:managed_image_leaf \
+            build/windows-native/managed-cpu.obj "$build/llam_runtime_shared.lib"
+          build/windows-native/llam-managed-verify.exe --seal-and-verify "$build/managed-cpu.dll"
           "$build/test_managed_windows_compiler.exe" "$(cygpath -am "$build/managed-cpu.dll")"
