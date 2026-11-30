@@ -1394,7 +1394,7 @@ static int llam_windows_async_register_worker(llam_worker_t *worker, llam_ctx_t 
         errno = error != 0 ? error : EBUSY;
         return -1;
     }
-    if (!llam_windows_async_profile_supported(&features) || features != control->xstate_features)
+    if (!llam_windows_async_profile_supported(control->managed, &features) || features != control->xstate_features)
         goto failed;
     GetCurrentThreadStackLimits(&low, &high);
 #if defined(LLAM_ENABLE_TEST_HOOKS)

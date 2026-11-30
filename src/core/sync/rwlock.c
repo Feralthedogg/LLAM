@@ -34,11 +34,15 @@ struct llam_rwlock {
     size_t waiting_writers;
 };
 
+static void llam_rwlock_destroy_gate(llam_rwlock_t *lock) {
+    if (lock->changed != NULL && llam_cond_destroy(lock->changed) != 0) abort();
+    if (lock->gate != NULL && llam_mutex_destroy(lock->gate) != 0) abort();
+}
+
 static void llam_rwlock_dispose(llam_structured_object_t *object) {
     llam_rwlock_t *lock = (llam_rwlock_t *)object;
     int error = errno;
-    if (lock->changed != NULL && llam_cond_destroy(lock->changed) != 0) abort();
-    if (lock->gate != NULL && llam_mutex_destroy(lock->gate) != 0) abort();
+    llam_rwlock_destroy_gate(lock);
     free(lock);
     errno = error;
 }
@@ -58,7 +62,10 @@ static llam_rwlock_t *llam_rwlock_create_owned(llam_runtime_t *owner, bool expli
         pthread_mutex_unlock(&g_llam_structured_lock);
         if (rc == 0) return llam_structured_handle(&lock->object);
     }
-    llam_rwlock_dispose(&lock->object);
+    int error = errno;
+    llam_rwlock_destroy_gate(lock);
+    free(lock);
+    errno = error;
     return NULL;
 }
 

@@ -27,6 +27,7 @@ import xml.etree.ElementTree as ET
 
 REQUIRED_TESTS = (
     "test_managed_compiler",
+    "test_managed_native_verify",
     "test_managed_runtime_contracts",
     "test_managed_image_internal",
     "test_managed_sdk",
@@ -34,7 +35,7 @@ REQUIRED_TESTS = (
     "test_local_executor_native",
 )
 BUILD_TARGETS = (
-    "llam_managed_pass", "llam_runtime", "llam_runtime_shared",
+    "llam_managed_pass", "llam_managed_verify", "llam_runtime", "llam_runtime_shared",
     "llam_preempt_metadata_inspect", "test_managed_image_internal",
     "test_execution_controls",
     "demo", "stress", "bench", "server", "server_lossless", "server_flood",
