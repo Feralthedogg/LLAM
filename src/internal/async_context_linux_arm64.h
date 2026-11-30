@@ -32,7 +32,7 @@ enum { LLAM_LINUX_ARM64_SVE_PAYLOAD_MAX = 4096U - 528U - 16U - 16U };
 /* A native payload, not an old signal frame. In particular, uc_stack, uc_link,
  * frame cookies/pointers, record headers and restorer state are never retained.
  * The owner pins this storage, the G stack, M continuation and request before
- * signal publication, and enforces origin-M identity outside this transport.
+ * signal publication. It verifies the destination M's profile before handoff.
  * PSTATE admits NZCV|SSBS only. The WHOLE native-thread profile (LLAM, Gs, peers,
  * callbacks, signal handlers and external agents) must not change speculation
  * policy or directly manage SSBS while continuations exist. This preserves
@@ -70,6 +70,9 @@ int llam_linux_arm64_async_redirect(ucontext_t *frame,
                                   const sigset_t *scheduler_mask);
 int llam_linux_arm64_async_restore(ucontext_t *fresh_frame,
                                  const llam_linux_arm64_async_machine_t *machine);
+bool llam_linux_arm64_async_migration_compatible(
+    const llam_linux_arm64_async_machine_t *machine,
+    const llam_linux_arm64_async_machine_t *target_probe);
 
 extern void llam_linux_arm64_async_restore_scheduler(void);
 extern void llam_linux_arm64_async_save_gate(llam_ctx_t *scheduler, atomic_uint *phase);

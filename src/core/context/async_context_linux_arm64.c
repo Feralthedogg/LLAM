@@ -208,6 +208,15 @@ static void llam_linux_arm64_restore_sve(unsigned char *records, const llam_linu
     memset(record + end, 0, size - end);
 }
 
+bool llam_linux_arm64_async_migration_compatible(
+    const llam_linux_arm64_async_machine_t *machine,
+    const llam_linux_arm64_async_machine_t *target_probe) {
+    return machine->valid && target_probe->valid &&
+        machine->sve_vl == target_probe->sve_vl &&
+        machine->signal_mask == target_probe->signal_mask &&
+        ((machine->pstate ^ target_probe->pstate) & PSR_SSBS_BIT) == 0U;
+}
+
 int llam_linux_arm64_async_restore(ucontext_t *fresh_frame,
                                  const llam_linux_arm64_async_machine_t *machine) {
     llam_linux_arm64_signal_layout_t layout;
