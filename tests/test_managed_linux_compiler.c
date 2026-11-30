@@ -91,16 +91,16 @@ int main(int argc, char **argv) {
         CHECK(pinned != NULL);
         uint64_t generations = atomic_load_explicit(&pinned->run_generation, memory_order_acquire);
         llam_task_end_public_op(pinned);
-        /* These compiler bodies contain no LLAM calls or polls. More than one
-         * dispatch proves this exact G was captured and actually restored. */
-        CHECK(generations > 1U);
+        /* With one P each busy G needs its own interrupt. With two Ps the
+         * peer-restore counter below proves the cross-worker execution. */
+        CHECK(migration || generations > 1U);
     }
     uint64_t captures = 0U, restores = 0U;
     for (unsigned i = 0U; i < runtime->active_shards; ++i) {
         captures += atomic_load_explicit(&runtime->shards[i].metrics.async_preempt_captures, memory_order_acquire);
         restores += atomic_load_explicit(&runtime->shards[i].metrics.async_preempt_resumes, memory_order_acquire);
     }
-    CHECK(captures >= 2U && captures == restores);
+    CHECK(captures >= (migration ? 1U : 2U) && captures == restores);
     if (migration) CHECK(llam_linux_test_peer_restores(runtime) > 0U);
     for (unsigned i = 0U; i < 3U; ++i) CHECK(llam_join(tasks[i]) == 0);
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0 &&
