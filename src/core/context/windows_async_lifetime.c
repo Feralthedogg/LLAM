@@ -119,8 +119,10 @@ typedef struct llam_windows_async_control {
     atomic_uint_fast64_t captures;
     atomic_uint_fast64_t unsafe_pc_refusals;
     atomic_uint_fast64_t restores;
+    atomic_uint_fast64_t peer_restores;
     atomic_uint_fast64_t direct_witnesses;
 #if defined(LLAM_ENABLE_TEST_HOOKS)
+    atomic_bool test_require_peer_restore;
     atomic_uint test_error_sentinels;
     atomic_uint_fast64_t test_error_checks;
     atomic_uint test_trace_next;
@@ -1077,8 +1079,10 @@ static int llam_windows_async_enable_locked(llam_runtime_t *rt) {
     atomic_init(&control->captures, 0U);
     atomic_init(&control->unsafe_pc_refusals, 0U);
     atomic_init(&control->restores, 0U);
+    atomic_init(&control->peer_restores, 0U);
     atomic_init(&control->direct_witnesses, 0U);
 #if defined(LLAM_ENABLE_TEST_HOOKS)
+    atomic_init(&control->test_require_peer_restore, false);
     atomic_init(&control->test_trace_next, 0U);
     atomic_init(&control->test_error_sentinels, 0U);
     atomic_init(&control->test_error_checks, 0U);
@@ -1901,13 +1905,94 @@ static void llam_windows_async_remove_ready_locked(llam_windows_async_binding_t 
     atomic_store_explicit(&binding->ready_depth, depth - 1U, memory_order_release);
 }
 
+static bool llam_windows_async_peer_binding(const llam_windows_async_binding_t *binding) {
+    return (binding->worker->role == LLAM_WORKER_ROLE_PRIMARY ||
+            binding->worker->role == LLAM_WORKER_ROLE_MANAGED) &&
+        atomic_load_explicit(&binding->probe_phase, memory_order_acquire) == 2U;
+}
+
+static bool llam_windows_async_segments_match(const CONTEXT *a, const CONTEXT *b) {
+    return a->SegCs == b->SegCs && a->SegSs == b->SegSs && a->SegDs == b->SegDs &&
+        a->SegEs == b->SegEs && a->SegFs == b->SegFs && a->SegGs == b->SegGs;
+}
+
+static llam_windows_async_bank_t *llam_windows_async_peer_bank(
+    const llam_windows_async_binding_t *source, const llam_windows_async_binding_t *target,
+    llam_task_t *task) {
+    if (task == NULL || task->managed_execution_class != LLAM_MANAGED_EXECUTION_PORTABLE ||
+        (task->flags & LLAM_TASK_FLAG_PINNED) != 0U || task->local_executor != NULL ||
+        atomic_load_explicit(&task->managed_dispatch_owner, memory_order_acquire) != NULL)
+        return NULL;
+    llam_windows_async_capsule_t *capsule = task->async_preempt_task;
+    if (capsule == NULL || !capsule->origin_enqueued || capsule->admission_closed ||
+        llam_worker_load_active_g(source->worker) == task ||
+        atomic_load_explicit(&capsule->service_worker, memory_order_acquire) != source->worker ||
+        capsule->service_incarnation != source->binding_incarnation) return NULL;
+    for (unsigned i = 0U; i < 2U; ++i) {
+        llam_windows_async_bank_t *bank = &capsule->banks[i];
+        const llam_windows_async_bank_t *other = &capsule->banks[1U - i];
+        if (atomic_load_explicit(&bank->phase, memory_order_acquire) != LLAM_WINDOWS_ASYNC_BANK_READY ||
+            atomic_load_explicit(&other->phase, memory_order_acquire) != LLAM_WINDOWS_ASYNC_BANK_FREE ||
+            bank->external_ops != 0U || other->external_ops != 0U || !bank->peer_context ||
+            bank->capture_worker != source->worker ||
+            bank->capture_binding_incarnation != source->binding_incarnation ||
+            !llam_windows_async_segments_match(bank->captured.context, target->qualification.context))
+            continue;
+        return bank;
+    }
+    return NULL;
+}
+
+static llam_task_t *llam_windows_async_take_peer_locked(llam_windows_async_control_t *control,
+                                                        llam_windows_async_binding_t *target) {
+    if (!llam_windows_async_peer_binding(target) || !target->binding_open ||
+        !llam_worker_binding_live(target->worker, target->binding_incarnation) ||
+        atomic_load_explicit(&target->pending_restore, memory_order_acquire) != NULL) return NULL;
+    for (unsigned i = 0U; i < control->binding_count; ++i) {
+        llam_windows_async_binding_t *source = &control->bindings[i];
+        if (source == target || !llam_windows_async_peer_binding(source) || !source->binding_open ||
+            atomic_load_explicit(&source->binding_ops, memory_order_acquire) != 0U) continue;
+        llam_task_t *task = source->ready_head;
+        llam_windows_async_bank_t *bank = llam_windows_async_peer_bank(source, target, task);
+        if (bank == NULL) continue;
+        llam_windows_async_capsule_t *capsule = task->async_preempt_task;
+        llam_windows_async_remove_ready_locked(source, task);
+        /* Capture ownership and the task's counted execution debt stay pinned.
+         * The drained bank now takes its next dispatch and restore ticket from
+         * the receiving M. The all-P pair gates serialize service publication. */
+        bank->migrated = true;
+        bank->receiver_previous_run = atomic_load_explicit(&target->worker->run_generation, memory_order_acquire);
+        capsule->service_incarnation = target->binding_incarnation;
+        atomic_store_explicit(&capsule->service_worker, target->worker, memory_order_release);
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+        if (atomic_fetch_sub_explicit(&source->test_ready_contexts, 1U, memory_order_relaxed) == 0U ||
+            atomic_fetch_add_explicit(&target->test_ready_contexts, 1U, memory_order_release) == UINT_MAX)
+            llam_windows_async_uncertain_transaction();
+#endif
+        return task;
+    }
+    return NULL;
+}
+
+static bool llam_windows_async_peer_pressure(const llam_windows_async_control_t *control,
+                                              const llam_windows_async_binding_t *target) {
+    if (!control->managed || !llam_windows_async_peer_binding(target)) return false;
+    for (unsigned i = 0U; i < control->binding_count; ++i) {
+        const llam_windows_async_binding_t *source = &control->bindings[i];
+        if (source != target && llam_windows_async_peer_binding(source) &&
+            atomic_load_explicit(&source->ready_depth, memory_order_acquire) != 0U) return true;
+    }
+    return false;
+}
+
 llam_task_t *llam_async_preempt_take_ready(llam_shard_t *shard, bool fallback) {
-    llam_windows_async_binding_t *binding = llam_windows_async_worker_binding(
-        llam_windows_async_control(shard->runtime), g_llam_tls_worker);
+    llam_windows_async_control_t *control = llam_windows_async_control(shard->runtime);
+    llam_windows_async_binding_t *binding = llam_windows_async_worker_binding(control, g_llam_tls_worker);
     llam_task_t *task;
 
     if (binding == NULL || g_llam_tls_worker != binding->worker ||
-        atomic_load_explicit(&binding->ready_depth, memory_order_acquire) == 0U) {
+        (atomic_load_explicit(&binding->ready_depth, memory_order_acquire) == 0U &&
+         !(fallback && llam_windows_async_peer_pressure(control, binding)))) {
         return NULL;
     }
     if (!fallback && !binding->prefer_origin) {
@@ -1921,6 +2006,19 @@ llam_task_t *llam_async_preempt_take_ready(llam_shard_t *shard, bool fallback) {
     if (task != NULL) {
         llam_windows_async_capsule_t *capsule = task->async_preempt_task;
         if (capsule == NULL) llam_windows_async_uncertain_transaction();
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+        if (atomic_load_explicit(&control->test_require_peer_restore, memory_order_relaxed) &&
+            llam_windows_async_peer_binding(binding)) {
+            for (unsigned i = 0U; i < 2U; ++i) {
+                const llam_windows_async_bank_t *bank = &capsule->banks[i];
+                if (atomic_load_explicit(&bank->phase, memory_order_acquire) ==
+                        LLAM_WINDOWS_ASYNC_BANK_READY && bank->peer_context && !bank->migrated) {
+                    task = NULL;
+                    goto ready_done;
+                }
+            }
+        }
+#endif
         if (atomic_load_explicit(&binding->pending_restore, memory_order_acquire) != NULL) {
             for (unsigned i = 0U; i < 2U; ++i) {
                 if (atomic_load_explicit(&capsule->banks[i].phase, memory_order_acquire) ==
@@ -1940,6 +2038,8 @@ llam_task_t *llam_async_preempt_take_ready(llam_shard_t *shard, bool fallback) {
         binding->prefer_origin = false;
     }
 ready_done:
+    if (task == NULL && fallback && control->managed)
+        task = llam_windows_async_take_peer_locked(control, binding);
     llam_windows_async_unlock(shard);
     return task;
 }
@@ -2188,6 +2288,8 @@ static bool llam_windows_async_op_begin_on(llam_runtime_t *rt, unsigned id,
                                     memory_order_release);
     bank->generation = ++capsule->next_generation;
     bank->capture_worker = worker;
+    bank->migrated = false;
+    bank->peer_context = false;
     bank->capture_binding_incarnation = incarnation;
     bank->capture_task_run = atomic_load_explicit(&task->run_generation,
                                                   memory_order_acquire);
@@ -2385,6 +2487,10 @@ llam_windows_async_try_capture_worker(llam_runtime_t *rt, unsigned id,
     redirected->context->Rcx =
         (DWORD64)(uintptr_t)binding->scheduler;
     redirected->context->EFlags &= ~0x400U;
+    /* Worker-local shadow-stack/debug state is outside the portable restore
+     * contract. The ordinary native profile already probes XSTATE support. */
+    op->bank->peer_context = (valid_features & UINT64_C(0x800)) == 0U &&
+        (captured->context->Dr7 & ~UINT64_C(0x400)) == 0U;
     if (!llam_windows_async_lifetime_op_capture_committed(op)) {
         if (llam_windows_async_remote_resume(control, op->native_thread) != 1U) {
             llam_windows_async_uncertain_transaction();
@@ -2507,7 +2613,10 @@ bool llam_windows_async_lifetime_try_restore(llam_windows_async_operation_t *op)
         atomic_load_explicit(&op->worker->binding_incarnation,
                              memory_order_acquire) != op->binding_incarnation ||
         task_run <= op->capture_task_run ||
-        worker_run <= op->capture_worker_run) {
+        worker_run <= op->capture_worker_run ||
+        (op->bank->migrated &&
+         (!llam_windows_async_segments_match(gate->context, op->bank->captured.context) ||
+          (gate->context->Dr7 & ~UINT64_C(0x400)) != 0U))) {
         llam_windows_async_uncertain_transaction();
     }
     if (!llam_windows_async_lifetime_op_restoring(op, task_run, worker_run)) {
@@ -2531,11 +2640,24 @@ bool llam_windows_async_lifetime_try_restore(llam_windows_async_operation_t *op)
     }
     (void)atomic_fetch_add_explicit(&control->restores, 1U,
                                     memory_order_relaxed);
+    if (op->bank->migrated)
+        atomic_fetch_add_explicit(&control->peer_restores, 1U, memory_order_relaxed);
 #if defined(LLAM_ENABLE_TEST_HOOKS)
     llam_windows_async_lifetime_test_hold_phase(
         op->task, LLAM_WINDOWS_ASYNC_TEST_AFTER_RESTORE);
 #endif
     return true;
+}
+
+static bool llam_windows_async_restore_owner(const llam_windows_async_bank_t *bank,
+                                             const llam_windows_async_capsule_t *capsule,
+                                             const llam_worker_t *worker, uint64_t incarnation) {
+    if (bank->migrated) return capsule->service_incarnation == incarnation;
+    return bank->capture_worker == worker && bank->capture_binding_incarnation == incarnation;
+}
+
+static uint64_t llam_windows_async_receiver_floor(const llam_windows_async_bank_t *bank) {
+    return bank->migrated ? bank->receiver_previous_run : bank->capture_worker_run;
 }
 
 static bool llam_windows_async_op_matches(const llam_windows_async_operation_t *op) {
@@ -2544,8 +2666,7 @@ static bool llam_windows_async_op_matches(const llam_windows_async_operation_t *
     if (op == NULL || op->task == NULL || op->bank == NULL ||
         (op->kind != LLAM_WINDOWS_ASYNC_OP_CAPTURE && op->kind != LLAM_WINDOWS_ASYNC_OP_RESTORE) ||
         (capsule = op->task->async_preempt_task) == NULL ||
-        op->bank->capture_worker != op->worker ||
-        op->bank->capture_binding_incarnation != op->binding_incarnation ||
+        !llam_windows_async_restore_owner(op->bank, capsule, op->worker, op->binding_incarnation) ||
         atomic_load_explicit(&capsule->service_worker, memory_order_acquire) != op->worker ||
         capsule->service_run != op->runtime_run ||
         op->bank_generation != op->bank->generation ||
@@ -2931,8 +3052,8 @@ static bool llam_windows_async_restore_begin(llam_runtime_t *rt, unsigned id,
     if (control->managed) origin = bank->ticket.processor->compat_shard;
     task = bank->owner_task;
     capsule = task->async_preempt_task;
-    if (capsule == NULL || bank->capture_worker != worker ||
-        bank->capture_binding_incarnation != binding->binding_incarnation ||
+    if (capsule == NULL ||
+        !llam_windows_async_restore_owner(bank, capsule, worker, binding->binding_incarnation) ||
         !llam_worker_binding_live(worker, binding->binding_incarnation) ||
         atomic_load_explicit(&capsule->service_worker, memory_order_acquire) != worker ||
         capsule->service_run != control->run_generation ||
@@ -2950,7 +3071,7 @@ static bool llam_windows_async_restore_begin(llam_runtime_t *rt, unsigned id,
         .bank_generation = bank->generation,
         .range_generation = control->safe_range_generation,
         .capture_task_run = bank->capture_task_run,
-        .capture_worker_run = bank->capture_worker_run,
+        .capture_worker_run = llam_windows_async_receiver_floor(bank),
         .runtime_run = control->run_generation,
         .kind = LLAM_WINDOWS_ASYNC_OP_RESTORE
     };
@@ -3127,6 +3248,7 @@ bool llam_windows_async_lifetime_stats(const llam_runtime_t *rt,
         &control->unsafe_pc_refusals, memory_order_relaxed);
     out->restores = atomic_load_explicit(&control->restores,
                                          memory_order_relaxed);
+    out->peer_restores = atomic_load_explicit(&control->peer_restores, memory_order_relaxed);
     out->direct_witnesses = atomic_load_explicit(
         &control->direct_witnesses, memory_order_relaxed);
     out->remote_transactions_max = atomic_load_explicit(
@@ -3346,9 +3468,8 @@ bool llam_windows_async_lifetime_resume_task(llam_ctx_t *scheduler_ctx,
         (capsule = task->async_preempt_task) == NULL) {
         return false;
     }
-    /* Only this origin M publishes READY. Its executing G owns the capsule,
-     * so this atomic pre-scan cannot race capsule destruction. Ordinary
-     * cooperative dispatch takes no locks that could clobber G-local errors. */
+    /* The executing G owns the capsule, so this pre-scan cannot race its
+     * destruction. Ordinary cooperative dispatch leaves G-local errors intact. */
     for (i = 0U; i < 2U; ++i) {
         if (atomic_load_explicit(&capsule->banks[i].phase,
                                  memory_order_acquire) ==
@@ -3363,13 +3484,15 @@ bool llam_windows_async_lifetime_resume_task(llam_ctx_t *scheduler_ctx,
     binding = llam_windows_async_worker_binding(llam_windows_async_control(task->owner_runtime), worker);
     if (binding == NULL) llam_windows_async_uncertain_transaction();
     llam_windows_async_lock(shard);
-    if (bank->owner_task != task || bank->capture_worker != worker ||
+    if (bank->owner_task != task ||
+        !llam_windows_async_restore_owner(bank, capsule, worker, binding->binding_incarnation) ||
+        atomic_load_explicit(&capsule->service_worker, memory_order_acquire) != worker ||
         atomic_load_explicit(&bank->phase, memory_order_acquire) != LLAM_WINDOWS_ASYNC_BANK_READY ||
         bank->external_ops > 1U ||
         atomic_load_explicit(&binding->pending_restore, memory_order_acquire) != NULL ||
         bank->capture_task_run >= atomic_load_explicit(
             &task->run_generation, memory_order_acquire) ||
-        bank->capture_worker_run >= atomic_load_explicit(
+        llam_windows_async_receiver_floor(bank) >= atomic_load_explicit(
             &worker->run_generation, memory_order_acquire)) {
         llam_windows_async_uncertain_transaction();
     }
@@ -3976,11 +4099,19 @@ bool llam_windows_async_task_quiescent(const llam_task_t *task) {
 }
 
 static bool llam_windows_managed_needs_processor(llam_worker_t *worker, void *data) {
-    (void)data;
+    const llam_windows_async_control_t *control = data;
     llam_windows_async_binding_t *binding = llam_windows_async_worker_binding(
         llam_windows_async_control(worker->registry_runtime), worker);
-    return binding != NULL && atomic_load_explicit(&binding->ready_depth, memory_order_acquire) != 0U;
+    return binding != NULL && (atomic_load_explicit(&binding->ready_depth, memory_order_acquire) != 0U ||
+                              llam_windows_async_peer_pressure(control, binding));
 }
+
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime) {
+    llam_windows_async_control_t *control = llam_windows_async_control(runtime);
+    atomic_store_explicit(&control->test_require_peer_restore, true, memory_order_release);
+}
+#endif
 
 static const llam_managed_scheduler_ops_t g_windows_managed_ops = {
     .native_async = true,

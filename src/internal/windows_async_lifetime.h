@@ -53,6 +53,7 @@ typedef struct llam_windows_async_bank {
     uint64_t capture_task_run;
     uint64_t capture_worker_run;
     uint64_t capture_scheduler_rsp;
+    uint64_t receiver_previous_run;
     uint64_t restore_task_run;
     uint64_t restore_worker_run;
     uint64_t restore_scheduler_rsp;
@@ -61,6 +62,8 @@ typedef struct llam_windows_async_bank {
     DWORD captured_last_error;
     atomic_uint arrival_complete;
     unsigned external_ops;
+    bool migrated;
+    bool peer_context;
 } llam_windows_async_bank_t;
 
 typedef struct llam_windows_async_capsule {
@@ -111,6 +114,7 @@ typedef struct llam_windows_async_stats {
     uint64_t captures;
     uint64_t unsafe_pc_refusals;
     uint64_t restores;
+    uint64_t peer_restores;
     uint64_t direct_witnesses;
     uint64_t binding_ops;
     uint64_t captured_bank_active;
@@ -166,6 +170,9 @@ llam_windows_async_lifetime_try_capture_primary(llam_runtime_t *runtime,
 bool llam_windows_async_lifetime_try_restore(llam_windows_async_operation_t *op);
 bool llam_windows_async_lifetime_try_observe_running(
     llam_windows_async_operation_t *op);
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
+LLAM_API
+#endif
 bool llam_windows_async_lifetime_stats(const llam_runtime_t *runtime,
                                       llam_windows_async_stats_t *out);
 int llam_windows_async_lifetime_run_begin(llam_runtime_t *runtime);
@@ -275,6 +282,10 @@ typedef enum llam_windows_async_test_failure {
 void llam_windows_async_lifetime_test_fail_worker(unsigned kind, unsigned index);
 bool llam_windows_async_lifetime_test_take_worker_failure(unsigned kind, unsigned index);
 void llam_windows_async_lifetime_test_error_sentinels(llam_runtime_t *runtime);
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
+LLAM_API
+#endif
+void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime);
 void llam_windows_async_lifetime_test_scheduler_error(llam_task_t *task, bool before);
 bool llam_windows_async_lifetime_test_operation_matches(const llam_windows_async_operation_t *op);
 bool llam_windows_async_lifetime_test_copy_operation(llam_runtime_t *runtime, unsigned id,
