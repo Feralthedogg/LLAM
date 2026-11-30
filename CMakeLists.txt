@@ -54,6 +54,8 @@ set_property(CACHE LLAM_MANAGED_TOOLING PROPERTY STRINGS off auto required)
 if(NOT LLAM_MANAGED_TOOLING MATCHES "^(off|auto|required)$")
     message(FATAL_ERROR "LLAM_MANAGED_TOOLING must be off, auto, or required")
 endif()
+option(LLAM_MANAGED_VERIFY_STATIC_LLVM
+    "Link the native verifier to the LLVM component libraries" OFF)
 option(LLAM_WINDOWS_ASYNC_SCHEDULER_ORACLE
     "Build the test-only Windows x64 native scheduler async-restore oracle" OFF)
 set(LLAM_PREEMPT_TOOLING "off" CACHE STRING
@@ -492,7 +494,7 @@ if(LLAM_MANAGED_PLUGIN_ACTIVE)
     target_include_directories(llam_managed_verify SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
     target_compile_options(llam_managed_verify PRIVATE ${LLAM_MANAGED_LLVM_DEFINITIONS})
     target_link_libraries(llam_managed_verify PRIVATE llam_preempt_metadata)
-    if(TARGET LLVM)
+    if(TARGET LLVM AND NOT LLAM_MANAGED_VERIFY_STATIC_LLVM)
         target_link_libraries(llam_managed_verify PRIVATE LLVM)
     else()
         llvm_map_components_to_libnames(LLAM_VERIFY_LIBS Object MCDisassembler Support

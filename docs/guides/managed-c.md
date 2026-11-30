@@ -141,8 +141,9 @@ loader-bound guards and grants the image seal. The installed managed driver
 checks generated objects and the linked image automatically.
 
 The Linux x86_64, Linux AArch64, and macOS release jobs build and qualify the
-managed producer before adding it to the SDK. The Intel macOS job builds a native
-LLVM 23.1.2 toolchain from the pinned upstream sources. Local POSIX release
+managed producer before adding it to the SDK. The Intel macOS job builds LLVM
+23.1.2 with its shared LLVM library from the pinned upstream sources. Use that
+shared-library build of LLVM with the Intel producer. Local POSIX release
 packaging reads `build-managed/llam_managed_pass.so` or the explicit
 `LLAM_MANAGED_PLUGIN_PATH`.
 The Windows release pairs the Visual Studio runtime with the producer and

@@ -39,13 +39,13 @@ cmake -S "$work/source/llvm" -B "$work/build" -G Ninja \
     -DCMAKE_BUILD_TYPE=Release -DCMAKE_OSX_ARCHITECTURES=x86_64 \
     '-DCMAKE_C_FLAGS_RELEASE=-O2 -DNDEBUG' '-DCMAKE_CXX_FLAGS_RELEASE=-O2 -DNDEBUG' \
     '-DLLVM_ENABLE_PROJECTS=clang;lld' '-DLLVM_TARGETS_TO_BUILD=X86;AArch64' \
-    -DLLVM_ENABLE_PLUGINS=ON -DLLVM_EXPORT_SYMBOLS_FOR_PLUGINS=ON \
+    -DLLVM_ENABLE_PLUGINS=ON -DLLVM_BUILD_LLVM_DYLIB=ON -DLLVM_LINK_LLVM_DYLIB=ON \
     -DLLVM_ENABLE_ZLIB=OFF -DLLVM_ENABLE_ZSTD=OFF \
     -DLLVM_INCLUDE_TESTS=OFF -DLLVM_INCLUDE_EXAMPLES=OFF \
     -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
     -DLLVM_PARALLEL_LINK_JOBS=2
 cmake --build "$work/build" --parallel "$(sysctl -n hw.logicalcpu)" --target \
-    clang lld opt llc llvm-config llvm-link llvm-objcopy llvm-objdump llvm-nm
+    LLVM clang lld opt llc llvm-config llvm-link llvm-objcopy llvm-objdump llvm-nm
 bin="$work/build/bin"
 # Build-tree driver aliases vary with LLVM's CMake installation settings.
 # Clang and LLD select their driver mode from the executable basename.
@@ -55,5 +55,6 @@ for alias in ld64.lld ld.lld lld-link; do
 done
 test "$("$bin/llvm-config" --version)" = "$version"
 test "$(lipo -archs "$bin/opt")" = x86_64
+test "$(lipo -archs "$work/build/lib/libLLVM.dylib")" = x86_64
 "$bin/clang++" --version
 "$bin/ld64.lld" --version

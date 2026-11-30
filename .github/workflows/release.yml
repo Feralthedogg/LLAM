@@ -146,9 +146,13 @@ jobs:
             fi
           fi
           linker_options=()
+          verifier_options=()
           if [ "$RUNNER_OS" = "macOS" ]; then
             linker_options=("-DCMAKE_EXE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld"
                             "-DCMAKE_MODULE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld")
+          fi
+          if [ "${{ matrix.target }}" = "macos-x86_64" ]; then
+            verifier_options=(-DLLAM_MANAGED_VERIFY_STATIC_LLVM=ON)
           fi
           build="$PWD/build/release-managed"
           cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
@@ -156,6 +160,7 @@ jobs:
             -DCMAKE_CXX_COMPILER="$llvm_prefix/bin/clang++" \
             -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm" \
             "${linker_options[@]}" \
+            "${verifier_options[@]}" \
             -DLLAM_MANAGED_TOOLING=required -DLLAM_PREEMPT_TOOLING=off
           cmake --build "$build" --target llam_managed_pass llam_managed_verify --parallel 2
           ctest --test-dir "$build" --output-on-failure --no-tests=error -R '^test_managed_(compiler|native_verify)$'
@@ -215,6 +220,16 @@ jobs:
             test -n "$LLAM_MANAGED_PLUGIN_PATH"
             test "$(lipo -archs "$tmp/prefix-success/lib/llam/llam_managed_pass.so")" = x86_64
             test "$(lipo -archs "$tmp/prefix-success/bin/llam-managed-verify")" = x86_64
+            cat > "$tmp/probe.c" <<'EOF'
+          void llam_managed_native_enter(void) {}
+          void llam_managed_native_leave(void) {}
+          __attribute__((noinline)) int transform(int value) { return value * 11 + 7; }
+          int main(int argc, char **argv) { (void)argv; return transform(argc) != 18; }
+          EOF
+            LLAM_LLVM_BIN="$LLAM_INTEL_LLVM_PREFIX/bin" "$tmp/prefix-success/bin/llam-managed-clang" \
+              "$tmp/probe.c" -o "$tmp/probe"
+            "$tmp/prefix-success/bin/llam-managed-verify" "$tmp/probe"
+            "$tmp/probe"
           fi
           cmp LICENSE "$tmp/prefix-success/share/llam/LICENSE"
           cmp NOTICE \
