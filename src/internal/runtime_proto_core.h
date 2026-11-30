@@ -412,6 +412,10 @@ int llam_async_preempt_register_safe_range(llam_runtime_t *runtime,
 int llam_async_preempt_enable_runtime(llam_runtime_t *runtime);
 void llam_async_preempt_shutdown_runtime(llam_runtime_t *runtime);
 int llam_async_preempt_worker_ready(llam_worker_t *worker);
+#if defined(LLAM_ENABLE_TEST_HOOKS) && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT) && LLAM_PLATFORM_LINUX && LLAM_ARCH_X86_64
+void llam_linux_test_require_peer_restore(llam_runtime_t *runtime);
+uint64_t llam_linux_test_peer_restores(const llam_runtime_t *runtime);
+#endif
 bool llam_async_preempt_prepare_request(
     llam_worker_t *worker,
     llam_task_t *task,

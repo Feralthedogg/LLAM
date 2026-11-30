@@ -106,7 +106,7 @@ jobs:
           LLAM_TEST_ASYNC_CAPTURE_DIAGNOSTICS: "1"
         run: |
           ctest --test-dir build/managed-integration --output-on-failure --timeout 90 \
-            --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler(_migration)?|linux_compiler)|preempt_metadata_v2|local_executor_native|portable_child_progress|async_context_linux_arm64)$'
+            --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler(_migration)?|linux_compiler(_migration)?)|preempt_metadata_v2|local_executor_native|portable_child_progress|async_context_linux_arm64)$'
       - name: Diagnose ARM64 local executor pressure
         if: ${{ !cancelled() && matrix.arch == 'arm64' && steps.qualification.outcome == 'failure' }}
         env:

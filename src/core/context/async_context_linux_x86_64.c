@@ -191,6 +191,7 @@ typedef struct llam_async_capsule {
     uint64_t restore_sequence;
     uint64_t restore_g_run;
     uint64_t restore_m_run;
+    bool migrated;
     /* Immutable payload until the capture generation is retired. */
     unsigned long uc_flags;
     stack_t signal_stack;
@@ -205,7 +206,8 @@ typedef struct llam_async_task_state {
     llam_async_capsule_t bank[2];
     /* Scheduler-owned, and set only after leaving the G/landing stack. */
     llam_async_capsule_t *ready;
-    /* Published at first dispatch, immutable until off-stack task retirement. */
+    /* Published at first dispatch. Can transfer only in a drained READY bank
+     * while holding that M's queue lock and the receiving P's lock pair. */
     _Atomic(llam_worker_t *) origin_m;
     uint64_t origin_incarnation;
     uint64_t run_generation;
@@ -228,6 +230,10 @@ typedef struct llam_async_runtime_control {
     unsigned worker_count;
     bool registered;
     atomic_uint ready_tasks; /* Registered M queues, observed as runtime pressure. */
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+    atomic_bool test_require_peer_restore;
+    atomic_uint_fast64_t test_peer_restores;
+#endif
     size_t capsule_limit;
     size_t capsule_charge;
     atomic_size_t capsule_bytes;
@@ -629,15 +635,10 @@ void llam_async_preempt_bind_task(llam_worker_t *worker, llam_task_t *task) {
     }
     origin = atomic_load_explicit(&storage->origin_m, memory_order_acquire);
     if (origin == NULL) {
-        unsigned live = atomic_load_explicit(&state->affine_live_g, memory_order_relaxed);
-
-        if (live == UINT_MAX) {
-            abort();
-        }
+        if (atomic_fetch_add_explicit(&state->affine_live_g, 1U, memory_order_relaxed) == UINT_MAX) abort();
         storage->origin_incarnation = incarnation;
         storage->run_generation = control->run_generation;
-        atomic_store_explicit(&state->affine_live_g, live + 1U, memory_order_release);
-        /* Release makes the immutable identity visible to remote wake producers. */
+        /* Release publishes the current native binding to remote wake producers. */
         atomic_store_explicit(&storage->origin_m, worker, memory_order_release);
     } else if (origin != worker || storage->origin_incarnation != incarnation ||
                storage->run_generation != control->run_generation) {
@@ -1426,6 +1427,7 @@ static void llam_async_preempt_signal_handler(int signo,
     capsule->task = task;
     capsule->origin_m = worker;
     capsule->origin_incarnation = state->worker_incarnation;
+    capsule->migrated = false;
     capsule->capture_sequence = state->request_generation;
     capsule->uc_flags = context->uc_flags;
     capsule->signal_stack = context->uc_stack;
@@ -2054,6 +2056,10 @@ static int llam_async_preempt_enable_configured(llam_runtime_t *runtime, bool pr
     atomic_init(&control->start_phase, LLAM_ASYNC_START_IDLE);
     atomic_init(&control->prepared_workers, 0U);
     atomic_init(&control->ready_tasks, 0U);
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+    atomic_init(&control->test_require_peer_restore, false);
+    atomic_init(&control->test_peer_restores, 0U);
+#endif
     atomic_init(&control->start_error, 0);
     atomic_init(&control->capsule_bytes, 0U);
     atomic_init(&control->block_slots, 0U);
@@ -3036,6 +3042,13 @@ LLAM_NORETURN void llam_async_preempt_restore_c(void *opaque_state) {
     memset(&bridge->restore_frame, 0, sizeof(bridge->restore_frame));
     context->uc_flags = capsule->uc_flags;
     context->uc_stack = capsule->signal_stack;
+    if (capsule->migrated) {
+        if (!state->worker->sigaltstack_installed) abort();
+        /* rt_sigreturn also installs uc_stack. Use the receiver's probed
+         * alternate stack and leave its thread-local mapping in place. */
+        context->uc_stack.ss_sp = state->worker->signal_stack;
+        context->uc_stack.ss_size = state->worker->signal_stack_size;
+    }
     context->uc_mcontext = capsule->machine;
     memcpy(&context->uc_sigmask, &capsule->signal_mask, sizeof(capsule->signal_mask));
     memcpy(bridge->restore_xstate, capsule->xstate_area, capsule->xstate_bytes);
@@ -3124,6 +3137,12 @@ bool llam_async_preempt_resume_task(llam_ctx_t *scheduler_ctx, llam_task_t *task
                           memory_order_release);
     atomic_store_explicit(&state->observed_restore_sequence, capsule->restore_sequence,
                           memory_order_release);
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+    if (capsule->migrated) {
+        llam_async_runtime_control_t *control = task->owner_runtime->async_preempt_control;
+        atomic_fetch_add_explicit(&control->test_peer_restores, 1U, memory_order_relaxed);
+    }
+#endif
     if (pthread_sigmask(SIG_SETMASK, &previous, NULL) != 0) {
         abort();
     }
@@ -3308,40 +3327,129 @@ static bool llam_linux_managed_debt(llam_runtime_t *runtime, void *data) {
     return llam_async_runtime_has_debt(data);
 }
 
+static bool llam_linux_peer_worker(const llam_async_preempt_state_t *state) {
+    return (state->worker->role == LLAM_WORKER_ROLE_PRIMARY ||
+            state->worker->role == LLAM_WORKER_ROLE_MANAGED) &&
+        atomic_load_explicit(&state->disabled, memory_order_acquire) == 0U &&
+        atomic_load_explicit(&state->frame_probe_status, memory_order_acquire) == 2U;
+}
+
+static void llam_linux_dequeue_locked(llam_async_runtime_control_t *control,
+                                      llam_async_preempt_state_t *source, llam_task_t *task) {
+    llam_async_task_state_t *storage = task->async_preempt_task;
+    if (storage == NULL || !storage->enqueued || source->ready_head != task ||
+        atomic_load_explicit(&storage->origin_m, memory_order_acquire) != source->worker)
+        abort();
+    source->ready_head = task->queue_next;
+    if (source->ready_head != NULL) source->ready_head->queue_prev = NULL;
+    else source->ready_tail = NULL;
+    task->queue_next = task->queue_prev = NULL;
+    storage->enqueued = false;
+    atomic_fetch_sub_explicit(&source->ready_depth, 1U, memory_order_release);
+    if (atomic_fetch_sub_explicit(&control->ready_tasks, 1U, memory_order_release) == 0U) abort();
+}
+
+static bool llam_linux_peer_ready(const llam_async_preempt_state_t *source,
+                                  const llam_task_t *task, uint64_t mask) {
+    if (task == NULL || task->managed_execution_class != LLAM_MANAGED_EXECUTION_PORTABLE ||
+        (task->flags & LLAM_TASK_FLAG_PINNED) != 0U || task->local_executor != NULL ||
+        atomic_load_explicit(&task->managed_dispatch_owner, memory_order_acquire) != NULL ||
+        atomic_load_explicit(&source->status, memory_order_acquire) != LLAM_ASYNC_PREEMPT_STATUS_IDLE)
+        return false;
+    const llam_async_task_state_t *storage = task->async_preempt_task;
+    if (storage == NULL) abort();
+    const llam_async_capsule_t *bank = storage->ready;
+    return bank != NULL && bank->signal_mask == mask && bank->signal_stack.ss_flags == 0 &&
+        bank->signal_stack.ss_sp == source->worker->signal_stack &&
+        atomic_load_explicit(&bank->phase, memory_order_acquire) == LLAM_ASYNC_CAPSULE_READY &&
+        atomic_load_explicit(&storage->bank[bank == &storage->bank[0] ? 1U : 0U].phase,
+                             memory_order_acquire) == LLAM_ASYNC_CAPSULE_FREE;
+}
+
+static void llam_linux_transfer_ready(llam_async_preempt_state_t *source,
+                                      llam_async_preempt_state_t *target, llam_task_t *task) {
+    llam_async_task_state_t *storage = task->async_preempt_task;
+    llam_async_capsule_t *bank = storage->ready;
+    uint64_t incarnation = atomic_load_explicit(&target->worker->binding_incarnation, memory_order_acquire);
+    if (!llam_worker_binding_live(target->worker, incarnation) ||
+        bank->origin_m != source->worker || bank->origin_incarnation != storage->origin_incarnation)
+        abort();
+    /* Keep a counted root on at least one M at all times. The READY bank and
+     * old dispatch have drained before this change; no signal reader can
+     * observe the updated binding before the receiving M claims the bank. */
+    if (atomic_fetch_add_explicit(&target->affine_live_g, 1U, memory_order_relaxed) == UINT_MAX) abort();
+    storage->origin_incarnation = incarnation;
+    bank->origin_m = target->worker;
+    bank->origin_incarnation = incarnation;
+    bank->migrated = true;
+    atomic_store_explicit(&storage->origin_m, target->worker, memory_order_release);
+    if (atomic_fetch_sub_explicit(&source->affine_live_g, 1U, memory_order_release) == 0U) abort();
+}
+
+static llam_task_t *llam_linux_take_peer(llam_async_runtime_control_t *control,
+                                         llam_async_preempt_state_t *target, uint64_t signal_mask) {
+    if (!llam_linux_peer_worker(target) ||
+        atomic_load_explicit(&target->pending_restore, memory_order_acquire) != 0U) return NULL;
+    for (unsigned i = 0U; i < control->worker_count; ++i) {
+        llam_async_preempt_state_t *source = control->states[i];
+        if (source == target || !llam_linux_peer_worker(source) ||
+            atomic_load_explicit(&source->ready_depth, memory_order_acquire) == 0U ||
+            source->pkru_baseline != target->pkru_baseline) continue;
+        llam_async_worker_bridge_t *bridge = source->bridge_storage;
+        pthread_mutex_lock(&bridge->ready_lock);
+        llam_task_t *task = source->ready_head;
+        if (llam_linux_peer_ready(source, task, signal_mask)) {
+            llam_linux_dequeue_locked(control, source, task);
+            llam_linux_transfer_ready(source, target, task);
+            pthread_mutex_unlock(&bridge->ready_lock);
+            return task;
+        }
+        pthread_mutex_unlock(&bridge->ready_lock);
+    }
+    return NULL;
+}
+
+static bool llam_linux_take_local(const llam_async_runtime_control_t *control, const llam_task_t *task) {
+    if (task == NULL || atomic_load_explicit(&task->managed_dispatch_owner, memory_order_acquire) != NULL)
+        return false;
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+    const llam_async_task_state_t *storage = task->async_preempt_task;
+    if (atomic_load_explicit(&control->test_require_peer_restore, memory_order_relaxed) &&
+        storage->ready != NULL && !storage->ready->migrated) return false;
+#else
+    (void)control;
+#endif
+    return true;
+}
+
 static llam_task_t *llam_linux_managed_take(llam_worker_t *worker, llam_processor_t *processor,
                                             bool fallback, void *data) {
+    llam_async_runtime_control_t *control = data;
     llam_async_preempt_state_t *state = llam_async_worker_state(worker);
     llam_async_worker_bridge_t *bridge = state != NULL ? state->bridge_storage : NULL;
     llam_shard_t *shard = processor->compat_shard;
     llam_processor_owner_ticket_t ticket;
     llam_task_t *task = NULL;
-    if (bridge == NULL || atomic_load_explicit(&state->ready_depth, memory_order_acquire) == 0U)
+    if (bridge == NULL || atomic_load_explicit(&control->ready_tasks, memory_order_acquire) == 0U)
         return NULL;
+    if (!fallback && atomic_load_explicit(&state->ready_depth, memory_order_acquire) == 0U) return NULL;
     if (!fallback && !state->prefer_origin) { state->prefer_origin = true; return NULL; }
+    sigset_t mask;
+    uint64_t signal_mask = 0U;
+    bool peer = fallback && llam_linux_peer_worker(state) &&
+        pthread_sigmask(SIG_SETMASK, NULL, &mask) == 0;
+    if (peer) memcpy(&signal_mask, &mask, sizeof(signal_mask));
     pthread_mutex_lock(&shard->opaque_lock);
     pthread_mutex_lock(&shard->lock);
     if (llam_async_service_snapshot_pair_locked(shard, worker, &ticket)) {
         pthread_mutex_lock(&bridge->ready_lock);
-        task = state->ready_head;
-        if (task != NULL) {
-            llam_async_task_state_t *storage = task->async_preempt_task;
-            if (atomic_load_explicit(&task->managed_dispatch_owner, memory_order_acquire) != NULL)
-                task = NULL;
-            else {
-                if (storage == NULL || !storage->enqueued ||
-                    atomic_load_explicit(&storage->origin_m, memory_order_acquire) != worker) abort();
-                state->ready_head = task->queue_next;
-                if (state->ready_head != NULL) state->ready_head->queue_prev = NULL;
-                else state->ready_tail = NULL;
-                task->queue_next = task->queue_prev = NULL;
-                storage->enqueued = false;
-                atomic_fetch_sub_explicit(&state->ready_depth, 1U, memory_order_release);
-                llam_async_runtime_control_t *control = data;
-                if (atomic_fetch_sub_explicit(&control->ready_tasks, 1U, memory_order_release) == 0U) abort();
-                state->prefer_origin = false;
-            }
+        if (llam_linux_take_local(control, state->ready_head)) {
+            task = state->ready_head;
+            llam_linux_dequeue_locked(control, state, task);
+            state->prefer_origin = false;
         }
         pthread_mutex_unlock(&bridge->ready_lock);
+        if (task == NULL && peer) task = llam_linux_take_peer(control, state, signal_mask);
     }
     pthread_mutex_unlock(&shard->lock);
     pthread_mutex_unlock(&shard->opaque_lock);
@@ -3435,12 +3543,26 @@ static bool llam_linux_managed_stop(llam_worker_t *worker, void *data) {
 
 static bool llam_linux_managed_needs_processor(llam_worker_t *worker, void *data) {
     const llam_async_preempt_state_t *state = llam_async_worker_state(worker);
-    (void)data;
+    const llam_async_runtime_control_t *control = data;
     /* Advisory availability only; dispatch still requires a fresh exact P lease. */
     return state != NULL &&
         (atomic_load_explicit(&state->ready_depth, memory_order_acquire) != 0U ||
-         atomic_load_explicit(&state->pending_restore, memory_order_acquire) != 0U);
+         atomic_load_explicit(&state->pending_restore, memory_order_acquire) != 0U ||
+         (llam_linux_peer_worker(state) &&
+          atomic_load_explicit(&control->ready_tasks, memory_order_acquire) != 0U));
 }
+
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+void llam_linux_test_require_peer_restore(llam_runtime_t *runtime) {
+    llam_async_runtime_control_t *control = runtime->async_preempt_control;
+    atomic_store_explicit(&control->test_require_peer_restore, true, memory_order_release);
+}
+
+uint64_t llam_linux_test_peer_restores(const llam_runtime_t *runtime) {
+    const llam_async_runtime_control_t *control = runtime->async_preempt_control;
+    return atomic_load_explicit(&control->test_peer_restores, memory_order_acquire);
+}
+#endif
 
 static bool llam_linux_managed_can_exit(llam_worker_t *worker, void *data) {
     llam_async_preempt_state_t *state = llam_async_registered_state(worker->registry_runtime, worker);

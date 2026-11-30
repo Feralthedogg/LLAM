@@ -39,7 +39,8 @@ static bool entry(void *module, const char *name, llam_task_fn *out) {
 
 int main(int argc, char **argv) {
     bool affine = argc == 3 && strcmp(argv[2], "--affine") == 0;
-    if (argc != 2 && !affine) return 2;
+    bool migration = argc == 3 && strcmp(argv[2], "--migration") == 0;
+    if (argc != 2 && !affine && !migration) return 2;
     llam_runtime_t *runtime = NULL;
     void *module = NULL;
     llam_runtime_opts_t options;
@@ -60,15 +61,20 @@ int main(int argc, char **argv) {
           entry(module, "managed_image_cpu_observer", &observer));
     CHECK(llam_runtime_opts_init(&options, sizeof(options)) == 0 &&
           llam_preempt_opts_init(&policy, sizeof(policy)) == 0);
-    options.deterministic = 1U;
-    options.preempt_mode = LLAM_PREEMPT_AUTO;
+    options.deterministic = migration ? 0U : 1U;
+    if (migration) options.worker_count = 2U;
+    options.preempt_mode = migration ? LLAM_PREEMPT_STRICT : LLAM_PREEMPT_AUTO;
     options.preempt_quantum_ns = 1000000U;
     policy.policy = LLAM_PREEMPT_POLICY_ASYNC_REQUIRED;
     policy.native_affine_capacity = 1U;
-    if (affine) {
+    if (affine || migration) {
         CHECK(llam_runtime_create_managed(&options, sizeof(options), &policy, sizeof(policy), &runtime) == 0);
     } else {
         CHECK(llam_runtime_create(&options, sizeof(options), &runtime) == 0);
+    }
+    if (migration) {
+        CHECK(runtime->portable_processor_count >= 2U);
+        llam_linux_test_require_peer_restore(runtime);
     }
     CHECK(dlclose(module) == 0);
     module = NULL;
@@ -95,6 +101,7 @@ int main(int argc, char **argv) {
         restores += atomic_load_explicit(&runtime->shards[i].metrics.async_preempt_resumes, memory_order_acquire);
     }
     CHECK(captures >= 2U && captures == restores);
+    if (migration) CHECK(llam_linux_test_peer_restores(runtime) > 0U);
     for (unsigned i = 0U; i < 3U; ++i) CHECK(llam_join(tasks[i]) == 0);
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0 &&
           info.effective_policy == LLAM_PREEMPT_POLICY_ASYNC_REQUIRED &&
@@ -105,7 +112,8 @@ int main(int argc, char **argv) {
               atomic_load_explicit(&worker->async_preempt_state, memory_order_acquire) == 0U &&
               atomic_load_explicit(&worker->current_p, memory_order_acquire) == NULL);
     }
-    puts(affine ? "Linux managed affine C: actual ELF admission, TLS, exact per-G native redispatch and drain passed"
+    puts(migration ? "Linux x86-64 managed C: peer restoration and exact drain passed"
+        : affine ? "Linux managed affine C: actual ELF admission, TLS, exact per-G native redispatch and drain passed"
                 : "Linux managed C: actual ELF admission, poll-free C calls/arrays/atomics, per-G native redispatch and drain passed");
     result = 0;
 done:
