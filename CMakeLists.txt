@@ -1104,8 +1104,6 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
     if(LLAM_WINDOWS_PEER_TEST_EXPORTS)
         target_compile_definitions(llam_runtime_shared PRIVATE
             LLAM_WINDOWS_PEER_TEST_EXPORTS=1)
-        target_include_directories(test_managed_windows_compiler PRIVATE
-            ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/src/internal)
         target_compile_definitions(test_managed_windows_compiler PRIVATE
             LLAM_WINDOWS_PEER_TEST_EXPORTS=1)
     endif()

@@ -27,8 +27,8 @@
 #include <string.h>
 
 #if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
-#include "runtime_internal.h"
-#include "windows_async_lifetime.h"
+LLAM_API void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime);
+LLAM_API bool llam_windows_async_test_peer_restore_drained(const llam_runtime_t *runtime);
 #endif
 
 #define CHECK(condition) do { if (!(condition)) { \
@@ -200,11 +200,7 @@ int main(int argc, char **argv) {
     CHECK(llam_runtime_collect_stats_ex_handle(runtime, &stats, sizeof(stats)) == 0 &&
           stats.ctx_switches >= 5U && stats.yields == 0U && stats.parks == 0U);
 #if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
-    if (migration) {
-        llam_windows_async_stats_t native;
-        CHECK(llam_windows_async_lifetime_stats(runtime, &native) && native.peer_restores > 0U &&
-              native.captures == native.restores && native.binding_ops == 0U && native.execution_debt == 0U);
-    }
+    if (migration) CHECK(llam_windows_async_test_peer_restore_drained(runtime));
 #endif
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0 &&
           info.requested_policy == preemption.policy && info.effective_policy == preemption.policy &&

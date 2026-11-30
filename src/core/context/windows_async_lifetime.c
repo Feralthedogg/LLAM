@@ -4115,6 +4115,12 @@ void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime) {
     llam_windows_async_control_t *control = llam_windows_async_control(runtime);
     atomic_store_explicit(&control->test_require_peer_restore, true, memory_order_release);
 }
+
+bool llam_windows_async_test_peer_restore_drained(const llam_runtime_t *runtime) {
+    llam_windows_async_stats_t stats;
+    return llam_windows_async_lifetime_stats(runtime, &stats) && stats.peer_restores > 0U &&
+        stats.captures == stats.restores && stats.binding_ops == 0U && stats.execution_debt == 0U;
+}
 #endif
 
 static const llam_managed_scheduler_ops_t g_windows_managed_ops = {

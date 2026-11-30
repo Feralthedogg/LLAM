@@ -172,7 +172,7 @@ bool llam_windows_async_lifetime_try_observe_running(
     llam_windows_async_operation_t *op);
 #if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
 LLAM_API void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime);
-LLAM_API
+LLAM_API bool llam_windows_async_test_peer_restore_drained(const llam_runtime_t *runtime);
 #endif
 bool llam_windows_async_lifetime_stats(const llam_runtime_t *runtime,
                                       llam_windows_async_stats_t *out);
