@@ -116,6 +116,10 @@ objects with the same LTO flag used at link time. The driver also accepts `--lla
 `--llam-isel=global` on targets where LLVM supports those selectors. Both paths
 use the same final-machine and image checks. UBSan can use
 `-fsanitize=undefined -fsanitize-trap=undefined` on AArch64 and x86_64.
+On Linux and macOS, a matching compiler-rt also provides a fatal diagnostic
+with `-fsanitize=undefined -fsanitize-minimal-runtime -fno-sanitize-recover=all`.
+Use the same flags when compiling and linking separate objects. The diagnostic
+executes under a native guard and terminates the process.
 UBSan traps are excluded from capture. LLD's `-Wl,--icf=safe` can fold native
 code outside managed extents. The final check rejects any overlap of managed
 witnesses. Sanitizer runtimes, section rewriting and unrestricted folding
@@ -254,13 +258,20 @@ retain the owned mask until their dedicated OS thread exits.
 Calls between translation units in the same final image can use
 `LLAM_MANAGED_TARGET(function_name)(arguments)`. The target must have a matching
 managed definition in that image. Unknown dynamic function pointers, escaping
-markers and unresolved cross-image managed targets are rejected in `required`
-mode. Statically bounded local target sets are checked before lowering to direct
-calls.
+markers and unresolved targets are rejected in `required` mode. Statically
+bounded local target sets are checked before lowering to direct calls.
+
+On ELF and Mach-O, annotate a portable C definition with `LLAM_MANAGED_EXPORT`
+and call its declaration with `LLAM_MANAGED_IMPORT(function_name)(arguments)`.
+Link and seal both images with the managed driver. The caller's verified import
+bridge calls an immutable loader binding to the managed body. The runtime
+checks the exact entry, calling ABI and portable class against its pinned image
+catalog before starting the run. A missing provider or mismatched type returns
+`EXDEV` before dispatch.
 
 | Execution class | Placement and native effects |
 | --- | --- |
-| `PORTABLE` | Shared managed workers; complete asynchronous snapshots restore on their original M with a fresh P lease. |
+| `PORTABLE` | Shared managed workers. Linux and macOS ARM64 may restore an unpinned snapshot on an idle peer with compatible signal and CPU state. Each restore acquires a fresh P lease. |
 | `NATIVE_AFFINE` | A dedicated OS thread preserves native TLS and thread identity through native thread exit. |
 | `LEGACY` | Compatibility execution; rejected by `ASYNC_REQUIRED`. |
 

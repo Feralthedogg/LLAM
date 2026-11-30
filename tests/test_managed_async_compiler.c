@@ -292,7 +292,7 @@ int main(int argc, char **argv) {
     int result = 1;
 
     if (argc != 2 && !affine && !default_runtime && !default_global && !migration) return 2;
-#if !LLAM_ASYNC_CONTEXT_SIGNAL
+#if !LLAM_ASYNC_CONTEXT_MIGRATION
     if (migration) return 77;
 #endif
     module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -326,7 +326,7 @@ int main(int argc, char **argv) {
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0);
     CHECK(info.registered_modules != 0U && info.registered_entries >= 3U &&
           info.conservative_task_charge_bytes != 0U && info.maximum_charged_tasks != 0U);
-#if LLAM_ASYNC_CONTEXT_SIGNAL
+#if LLAM_ASYNC_CONTEXT_MIGRATION
     if (migration) {
         CHECK(runtime->portable_processor_count >= 2U);
         llam_async_shared_test_require_peer_restore(runtime);
@@ -392,7 +392,7 @@ int main(int argc, char **argv) {
           info.effective_policy == LLAM_PREEMPT_POLICY_ASYNC_REQUIRED &&
           info.reason == LLAM_PREEMPT_REASON_NONE && info.capsule_charge_bytes == 0U);
     puts(migration
-        ? "managed compiler async: Linux ARM64 peer restoration, exact results and complete native drain passed"
+        ? "managed compiler async: ARM64 peer restoration, exact results and complete native drain passed"
         : affine
         ? "managed compiler async affine: automatic admission, native TLS, borrowed P, peer progress and post-join drain passed"
         : "managed compiler async: automatic image admission, ordinary C calls/arrays/atomics, overlapping same-M captures, exact results and complete native drain passed");

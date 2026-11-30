@@ -2340,7 +2340,7 @@ if(LLAM_MANAGED_PLUGIN_ACTIVE AND Python3_FOUND)
         set_tests_properties(test_managed_async_compiler_cleanup PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
         add_test(NAME test_managed_async_compiler_refill COMMAND test_managed_async_compiler "${LLAM_MANAGED_AFFINE_FIXTURE}" --refill)
         add_test(NAME test_managed_async_compiler_budget COMMAND test_managed_async_compiler "${LLAM_MANAGED_IMAGE_FIXTURE}" --budget)
-        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND LLAM_TARGET_PROCESSOR MATCHES "aarch64|arm64")
+        if(UNIX AND LLAM_TARGET_PROCESSOR MATCHES "aarch64|arm64")
             add_test(NAME test_managed_async_compiler_migration
                 COMMAND test_managed_async_compiler "${LLAM_MANAGED_IMAGE_FIXTURE}" --migration)
             set_tests_properties(test_managed_async_compiler_migration PROPERTIES TIMEOUT 30)

@@ -161,7 +161,7 @@ jobs:
             llam_preempt_metadata_inspect test_managed_async_compiler test_execution_controls \
             demo stress bench server server_lossless server_flood
           ctest --test-dir "$build" --output-on-failure --no-tests=error \
-            -R '^test_(managed_(native_verify|sdk|async_compiler)|local_executor_native|portable_child_progress)$'
+            -R '^test_(managed_(native_verify|sdk|async_compiler(_migration)?)|local_executor_native|portable_child_progress)$'
 
   darwin-intel:
     name: Native macOS Intel runtime

@@ -642,7 +642,7 @@ ARM_SAFE = re.compile(
     r"fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnmadd|fnmsub|"
     r"dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|"
     r"xtn2?|sqxtn2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|"
-    r"cmeq|cmgt|cmge|cmlt|cmle|cmhi|shl|ushl|sshl|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
+    r"cmeq|cmgt|cmge|cmlt|cmle|cmhi|cmhs|shl|ushl|sshl|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
     r"sqadd|sqsub|uqadd|uqsub|bsl|bit|bif|umaxv|uminv|fcmeq|fcmgt|fcmge|fcmlt|fcmle|fccmp|fccmpe)$")
 X86_SAFE = re.compile(
     r"^((mov|lea|add|adc|sub|sbb|and|or|xor|cmp|test|inc|dec|neg|not|shl|shr|shld|shrd|sar|rol|ror|"
@@ -668,7 +668,7 @@ def qualified_instruction(mnemonic: str, operands: str, architecture: int,
                              normalized) is not None and "(" in operands,
                 "unqualified locked instruction")
     if architecture == 2 and (re.search(r"\.(8b|16b|4h|8h|2s|4s|1d|2d)$", mnemonic) or
-                              re.fullmatch(r"(mov|ins|dup|umov|smov)\.[bhsd]", mnemonic)):
+                              re.fullmatch(r"(mov|ins|dup|umov|smov)\.[bhsd]|fmul\.[sd]", mnemonic)):
         normalized = mnemonic.rsplit(".", 1)[0]
     pattern = ARM_SAFE if architecture == 2 else X86_SAFE
     require(pattern.fullmatch(normalized) is not None, f"unqualified final opcode: {mnemonic}")

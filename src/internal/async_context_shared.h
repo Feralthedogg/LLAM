@@ -39,6 +39,7 @@ typedef struct llam_async_native_ops {
     bool signal_mailbox; /* Separate signal frontend, never suspend emulation. */
     /* Read-only return witness: no restorable snapshot or ISA admission. */
     int (*observe_sp)(void *binding, uintptr_t *sp);
+    int (*restore_peer)(void *binding, const void *context);
 } llam_async_native_ops_t;
 
 extern const llam_async_native_ops_t g_llam_darwin_async_ops;
@@ -64,7 +65,7 @@ typedef struct llam_async_shared_stats {
  * Acknowledgement covers hosting-process fail-fast on ambiguous native state.
  * Call before spawning tasks, without concurrent config/spawn/run operations.
  * Legacy integration remains deterministic one-primary. Registered execution
- * prepares every selected M. Linux AArch64 can transfer a drained portable
+ * prepares every selected M. ARM64 adapters can transfer a drained portable
  * continuation to a peer with a compatible native profile. */
 /* Signal profile additionally reserves one RT signal, requires static-TLS module
  * availability, and forbids G changes to native TLS base, vector length or the
@@ -138,7 +139,7 @@ size_t llam_async_shared_profile_events(const llam_runtime_t *runtime,
 #endif
 #if defined(LLAM_ENABLE_TEST_HOOKS)
 int llam_async_shared_test_capture_admission(llam_task_t *task);
-#if LLAM_ASYNC_CONTEXT_SIGNAL
+#if LLAM_ASYNC_CONTEXT_MIGRATION
 void llam_async_shared_test_require_peer_restore(llam_runtime_t *runtime);
 #endif
 enum {

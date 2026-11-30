@@ -72,6 +72,9 @@
 #define LLAM_ASYNC_CONTEXT_SHARED 0
 #endif
 
+#define LLAM_ASYNC_CONTEXT_MIGRATION \
+    (LLAM_ASYNC_CONTEXT_SIGNAL || (LLAM_ASYNC_CONTEXT_SHARED && LLAM_PLATFORM_DARWIN && LLAM_ARCH_AARCH64))
+
 // Native Windows builds must opt into the staged backend explicitly so accidental
 // partial toolchain builds fail with a clear diagnostic.
 #if LLAM_RUNTIME_BACKEND_WINDOWS && !defined(LLAM_ENABLE_WINDOWS_BACKEND)

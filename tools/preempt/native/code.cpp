@@ -261,7 +261,8 @@ bool Decoder::ordinary(StringRef mnemonic, const MCInst &inst, bool locked) {
         const bool laneOp = llvm::is_contained(lanes, suffix);
         const bool laneMove = llvm::is_contained(laneMoves, base) && suffix.size() == 1 &&
                               StringRef("bhsd").contains(suffix);
-        if (laneOp || laneMove) mnemonic = base;
+        const bool laneMultiply = base == "fmul" && (suffix == "s" || suffix == "d");
+        if (laneOp || laneMove || laneMultiply) mnemonic = base;
     }
     auto [it, fresh] = profileCache.try_emplace(mnemonic, false);
     if (fresh) it->second = (arm ? ARM_SAFE : X86_SAFE).match(mnemonic);
