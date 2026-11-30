@@ -341,6 +341,10 @@ class ManagedCompilerTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"),
                          "uses the POSIX compiler-rt minimal UBSan runtime")
     def test_fatal_ubsan_runtime_reports_and_exits_inside_native_guard(self) -> None:
+        resource_dir = subprocess.check_output(
+            [str(self.llvm / "clang"), "-print-resource-dir"], text=True, timeout=10).strip()
+        if not any((Path(resource_dir) / "lib").rglob("*ubsan_minimal*")):
+            self.skipTest("this LLVM build has no minimal UBSan compiler-rt")
         source = self.work / "ubsan-report.c"
         source.write_text(
             "void llam_managed_native_enter(void) {}\n"
