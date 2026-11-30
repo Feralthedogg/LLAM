@@ -171,6 +171,7 @@ bool llam_windows_async_lifetime_try_restore(llam_windows_async_operation_t *op)
 bool llam_windows_async_lifetime_try_observe_running(
     llam_windows_async_operation_t *op);
 #if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
+LLAM_API void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime);
 LLAM_API
 #endif
 bool llam_windows_async_lifetime_stats(const llam_runtime_t *runtime,
@@ -282,10 +283,6 @@ typedef enum llam_windows_async_test_failure {
 void llam_windows_async_lifetime_test_fail_worker(unsigned kind, unsigned index);
 bool llam_windows_async_lifetime_test_take_worker_failure(unsigned kind, unsigned index);
 void llam_windows_async_lifetime_test_error_sentinels(llam_runtime_t *runtime);
-#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
-LLAM_API
-#endif
-void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime);
 void llam_windows_async_lifetime_test_scheduler_error(llam_task_t *task, bool before);
 bool llam_windows_async_lifetime_test_operation_matches(const llam_windows_async_operation_t *op);
 bool llam_windows_async_lifetime_test_copy_operation(llam_runtime_t *runtime, unsigned id,

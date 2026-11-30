@@ -26,7 +26,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#if defined(LLAM_ENABLE_TEST_HOOKS)
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
 #include "runtime_internal.h"
 #include "windows_async_lifetime.h"
 #endif
@@ -114,7 +114,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--affine") == 0) affine = true;
         else if (strcmp(argv[i], "--auto") == 0) automatic = true;
-#if defined(LLAM_ENABLE_TEST_HOOKS)
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
         else if (strcmp(argv[i], "--migration") == 0) migration = true;
 #endif
         else path = argv[i];
@@ -148,7 +148,7 @@ int main(int argc, char **argv) {
     CHECK(info.registered_modules != 0U && info.registered_entries >= 3U &&
           info.conservative_task_charge_bytes != 0U && info.maximum_charged_tasks != 0U &&
           info.portable_processors == (migration ? 2U : 1U));
-#if defined(LLAM_ENABLE_TEST_HOOKS)
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
     if (migration) llam_windows_async_test_require_peer_restore(runtime);
 #endif
     CHECK(FreeLibrary(module));
@@ -199,7 +199,7 @@ int main(int argc, char **argv) {
     }
     CHECK(llam_runtime_collect_stats_ex_handle(runtime, &stats, sizeof(stats)) == 0 &&
           stats.ctx_switches >= 5U && stats.yields == 0U && stats.parks == 0U);
-#if defined(LLAM_ENABLE_TEST_HOOKS)
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
     if (migration) {
         llam_windows_async_stats_t native;
         CHECK(llam_windows_async_lifetime_stats(runtime, &native) && native.peer_restores > 0U &&

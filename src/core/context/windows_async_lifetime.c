@@ -121,8 +121,10 @@ typedef struct llam_windows_async_control {
     atomic_uint_fast64_t restores;
     atomic_uint_fast64_t peer_restores;
     atomic_uint_fast64_t direct_witnesses;
-#if defined(LLAM_ENABLE_TEST_HOOKS)
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
     atomic_bool test_require_peer_restore;
+#endif
+#if defined(LLAM_ENABLE_TEST_HOOKS)
     atomic_uint test_error_sentinels;
     atomic_uint_fast64_t test_error_checks;
     atomic_uint test_trace_next;
@@ -1081,8 +1083,10 @@ static int llam_windows_async_enable_locked(llam_runtime_t *rt) {
     atomic_init(&control->restores, 0U);
     atomic_init(&control->peer_restores, 0U);
     atomic_init(&control->direct_witnesses, 0U);
-#if defined(LLAM_ENABLE_TEST_HOOKS)
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
     atomic_init(&control->test_require_peer_restore, false);
+#endif
+#if defined(LLAM_ENABLE_TEST_HOOKS)
     atomic_init(&control->test_trace_next, 0U);
     atomic_init(&control->test_error_sentinels, 0U);
     atomic_init(&control->test_error_checks, 0U);
@@ -2006,7 +2010,7 @@ llam_task_t *llam_async_preempt_take_ready(llam_shard_t *shard, bool fallback) {
     if (task != NULL) {
         llam_windows_async_capsule_t *capsule = task->async_preempt_task;
         if (capsule == NULL) llam_windows_async_uncertain_transaction();
-#if defined(LLAM_ENABLE_TEST_HOOKS)
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
         if (atomic_load_explicit(&control->test_require_peer_restore, memory_order_relaxed) &&
             llam_windows_async_peer_binding(binding)) {
             for (unsigned i = 0U; i < 2U; ++i) {
@@ -4106,7 +4110,7 @@ static bool llam_windows_managed_needs_processor(llam_worker_t *worker, void *da
                               llam_windows_async_peer_pressure(control, binding));
 }
 
-#if defined(LLAM_ENABLE_TEST_HOOKS)
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
 void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime) {
     llam_windows_async_control_t *control = llam_windows_async_control(runtime);
     atomic_store_explicit(&control->test_require_peer_restore, true, memory_order_release);
