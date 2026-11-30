@@ -49,6 +49,9 @@ void shift_by_lane(v4u32 *out, const v4u32 *in, v4u32 shifts) { *out = *in << (s
 void wide_shift(v8u16 *out, const v8u8 *in) { *out = __builtin_convertvector(*in, v8u16) << 3U; }
 v4u32 insert_lane(v4u32 a, v4u32 b) { a[1] = b[1]; return a; }
 void negative_mask(v8s8 *out, const v8s8 *in) { *out = *in < (v8s8){0}; }
+void bit_test(v8u8 *out, const v8u8 *left, const v8u8 *right) {
+    *out = (v8u8)((*left & *right) != (v8u8){0});
+}
 void reverse(v16u8 *out, const v16u8 *in) {
     *out = __builtin_shufflevector(*in, *in, 15, 14, 13, 12, 11, 10, 9, 8,
                                           7, 6, 5, 4, 3, 2, 1, 0);

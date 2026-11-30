@@ -45,8 +45,15 @@ cmake -S "$work/source/llvm" -B "$work/build" -G Ninja \
     -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
     -DLLVM_PARALLEL_LINK_JOBS=2
 cmake --build "$work/build" --parallel "$(sysctl -n hw.logicalcpu)" --target \
-    clang++ ld64.lld opt llc llvm-config llvm-link llvm-objcopy llvm-objdump llvm-nm
-test "$("$work/build/bin/llvm-config" --version)" = "$version"
-test "$(lipo -archs "$work/build/bin/opt")" = x86_64
-"$work/build/bin/clang++" --version
-"$work/build/bin/ld64.lld" --version
+    clang lld opt llc llvm-config llvm-link llvm-objcopy llvm-objdump llvm-nm
+bin="$work/build/bin"
+# Build-tree driver aliases vary with LLVM's CMake installation settings.
+# Clang and LLD select their driver mode from the executable basename.
+if [[ ! -x "$bin/clang++" ]]; then ln -sfn clang "$bin/clang++"; fi
+for alias in ld64.lld ld.lld lld-link; do
+    if [[ ! -x "$bin/$alias" ]]; then ln -sfn lld "$bin/$alias"; fi
+done
+test "$("$bin/llvm-config" --version)" = "$version"
+test "$(lipo -archs "$bin/opt")" = x86_64
+"$bin/clang++" --version
+"$bin/ld64.lld" --version

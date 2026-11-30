@@ -642,7 +642,7 @@ ARM_SAFE = re.compile(
     r"fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnmadd|fnmsub|"
     r"dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|"
     r"xtn2?|sqxtn2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|"
-    r"cmeq|cmgt|cmge|cmlt|cmle|cmhi|cmhs|shl|ushl|sshl|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
+    r"cmeq|cmgt|cmge|cmlt|cmle|cmhi|cmhs|cmtst|shl|ushl|sshl|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
     r"sqadd|sqsub|uqadd|uqsub|bsl|bit|bif|umaxv|uminv|fcmeq|fcmgt|fcmge|fcmlt|fcmle|fccmp|fccmpe)$")
 X86_SAFE = re.compile(
     r"^((mov|lea|add|adc|sub|sbb|and|or|xor|cmp|test|inc|dec|neg|not|shl|shr|shld|shrd|sar|rol|ror|"
