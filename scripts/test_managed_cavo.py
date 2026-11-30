@@ -81,15 +81,26 @@ def repin_sdk(cavo: Path, llam: Path, llvm: Path, ref: str) -> str:
     text = source.read_text(encoding="utf-8")
     text = replace_once(text, r'^pub const LLAM_REVISION: &str = "[0-9a-f]{40}";',
                         f'pub const LLAM_REVISION: &str = "{revision}";')
-    text = replace_once(text, r'^pub const LLVM_VERSION: &str = "[0-9.]+";',
-                        f'pub const LLVM_VERSION: &str = "{version}";')
+    llvm_pin = (
+        r'^pub const LLVM_VERSION: &str = (?:"[0-9.]+"|'
+        r'if cfg!\(windows\)\s*\{\s*"[0-9.]+"\s*\}\s*else\s*\{\s*"[0-9.]+"\s*\});$'
+    )
+    text = replace_once(text, llvm_pin, f'pub const LLVM_VERSION: &str = "{version}";')
     source.write_text(update_sdk_sources(text, llam), encoding="utf-8")
+    pin_host_abi(cavo, llam)
+    return revision
+
+
+def pin_host_abi(cavo: Path, llam: Path) -> None:
+    header = (llam / "include/llam/runtime.h").read_text(encoding="utf-8")
+    minor = re.search(r'^#define LLAM_ABI_VERSION_MINOR ([0-9]+)[uU]?$', header, re.MULTILINE)
+    if minor is None:
+        raise ValueError("LLAM runtime header does not define a numeric ABI minor")
     host = cavo / "compiler/runtime/host.c"
     host_text = replace_once(host.read_text(encoding="utf-8"),
-                             r'^(#if LLAM_ABI_VERSION_MAJOR != 2 \|\| LLAM_ABI_VERSION_MINOR) != ([46])$',
-                             r'\1 < \2')
+                             r'^(#if LLAM_ABI_VERSION_MAJOR != 2 \|\| LLAM_ABI_VERSION_MINOR) (?:!=|<) [0-9]+$',
+                             rf'\g<1> != {minor[1]}')
     host.write_text(host_text, encoding="utf-8")
-    return revision
 
 
 def test_sdk(args: argparse.Namespace, scratch: Path) -> None:

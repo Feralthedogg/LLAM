@@ -140,7 +140,7 @@ jobs:
         if: ${{ !cancelled() && steps.build.outcome == 'success' }}
         with:
           repository: Feralthedogg/Cavo
-          ref: 82dd47d05ec8d25c026a49e02dd0df9bc38c7011
+          ref: 0b63158f4d0deb9d1958b86fbc64aca5b7b5e39b
           path: cavo-ci
           persist-credentials: false
       - name: Exercise Cavo against this SDK
@@ -148,7 +148,7 @@ jobs:
         run: |
           python3 -B scripts/test_managed_cavo.py --cavo cavo-ci --llam-source . \
             --llam-build build/managed-integration --llvm-bin "$LLAM_LLVM_BIN" \
-            --scratch "$RUNNER_TEMP" --test native
+            --scratch "$RUNNER_TEMP" --test native --test native_cli
 
   darwin-arm64:
     name: Native macOS ARM64 managed SDK
