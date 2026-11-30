@@ -40,6 +40,11 @@ extern "C" {
 #define LLAM_LLPM2_SECTION ".llam.managed"
 #define LLAM_LLPM2_PROFILE_LLVM23 UINT64_C(0x4c4c414d17010001)
 
+/* Temporary compiler encodings. The verifier normalizes these before sealing. */
+#define LLAM_LLPM2_ADDRESS_PE_RVA 1U
+#define LLAM_LLPM2_ADDRESS_MACH_CALLREF 2U
+#define LLAM_LLPM2_MACH_CALLREF_SECTION "__llam_callref"
+
 enum llam_llpm2_native_abi {
     LLAM_LLPM2_ABI_SYSV = 1,
     LLAM_LLPM2_ABI_DARWIN = 2,

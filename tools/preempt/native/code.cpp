@@ -329,16 +329,20 @@ using FunctionStarts = DenseMap<uint64_t, SmallVector<uint64_t, 16>>;
 
 static FunctionStarts functionStarts(const Image &image) {
     FunctionStarts starts;
-    if (image.format != Format::Elf || image.arch != LLAM_PREEMPT_METADATA_ARCH_X86_64) return starts;
-    // ELF x86 may store compiler data, such as the UBSan type prefix, between
-    // functions. Only actual function symbols may restart the linear decode.
+    if ((image.format != Format::Elf && image.format != Format::MachO) ||
+        image.arch != LLAM_PREEMPT_METADATA_ARCH_X86_64) return starts;
+    // X86 compilers may store data such as UBSan type prefixes between
+    // functions. Use executable function symbols as decode boundaries.
     for (const auto &symbol : image.object->symbols()) {
         if (checked(symbol.getType()) != object::SymbolRef::ST_Function) continue;
         const auto section = checked(symbol.getSection());
         if (section == image.object->section_end() || !section->isText()) continue;
         const uint64_t address = checked(symbol.getAddress());
         const uint64_t base = section->getAddress();
-        require(address >= base && address - base < section->getSize(), "ELF function symbol outside executable section");
+        const bool inSection = address >= base && address - base < section->getSize();
+        // Mach-O also assigns the executable header and end labels to text.
+        if (image.format == Format::MachO && !inSection) continue;
+        require(inSection, "function symbol outside executable section");
         starts[section->getIndex()].push_back(address - base);
     }
     for (auto &row : starts) {

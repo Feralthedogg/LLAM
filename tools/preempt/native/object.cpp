@@ -54,6 +54,7 @@ public:
     const ObjectSection &metadata() const;
     const ObjectSection &section(SectionRef section) const;
     SymbolAddress resolve(RelocationRef reloc, bool externalAllowed);
+    SymbolAddress resolveMachCallReference(uint64_t address);
     bool contains(uint64_t address, uint64_t length, bool executable) const;
     Instructions decode() const;
     size_t unresolved() const { return externals.size(); }
@@ -63,6 +64,8 @@ private:
     std::vector<ObjectSection> sections;
     DenseMap<uint64_t, size_t> indices;
     StringMap<uint64_t> externals;
+    std::optional<size_t> callReferenceSection;
+    DenseMap<uint64_t, RelocationRef> callReferenceRelocations;
 };
 
 ObjectLayout::ObjectLayout(const Image &object) : image(object) {
@@ -72,6 +75,14 @@ ObjectLayout::ObjectLayout(const Image &object) : image(object) {
         const StringRef bytes = checked(s.getContents());
         if (bytes.empty()) continue;
         require(sections.size() < MaxSections, "object section count exceeds budget");
+        if (image.format == Format::MachO && image.arch == LLAM_PREEMPT_METADATA_ARCH_X86_64 &&
+            checked(s.getName()) == LLAM_LLPM2_MACH_CALLREF_SECTION) {
+            require(!callReferenceSection && s.isText(), "ambiguous or non-executable Mach-O call reference section");
+            callReferenceSection = sections.size();
+            for (const auto &reloc : s.relocations())
+                require(callReferenceRelocations.try_emplace(reloc.getOffset(), reloc).second,
+                        "duplicate Mach-O call reference relocation");
+        }
         indices.try_emplace(s.getIndex(), sections.size());
         sections.push_back({s, bytes, address, s.isText()});
         address = alignTo(address_add(address, bytes.size()), 4096) + 4096;
@@ -114,6 +125,25 @@ SymbolAddress ObjectLayout::resolve(RelocationRef reloc, bool externalAllowed) {
     require(address >= in->getAddress() && address - in->getAddress() <= mapped.bytes.size(),
             "object symbol is outside its section");
     return {address_add(mapped.address, address - in->getAddress()), false};
+}
+
+SymbolAddress ObjectLayout::resolveMachCallReference(uint64_t address) {
+    require(callReferenceSection.has_value(), "missing Mach-O call reference section");
+    const auto &section = sections[*callReferenceSection];
+    require(section.contains(address, 5), "Mach-O call reference is outside its section");
+    const uint64_t offset = address - section.address;
+    require(read<uint8_t>(section.bytes, offset) == 0xe8 && read<uint32_t>(section.bytes, offset + 1) == 0,
+            "invalid Mach-O call reference encoding");
+    const auto it = callReferenceRelocations.find(offset + 1);
+    require(it != callReferenceRelocations.end(), "missing Mach-O call reference relocation");
+    const auto &macho = cast<MachOObjectFile>(*image.object);
+    const auto relocation = macho.getRelocation(it->second.getRawDataRefImpl());
+    require(it->second.getType() == MachO::X86_64_RELOC_BRANCH && macho.getPlainRelocationExternal(relocation) &&
+            macho.getAnyRelocationPCRel(relocation) && macho.getAnyRelocationLength(relocation) == 2,
+            "invalid Mach-O call reference relocation attributes");
+    const auto target = resolve(it->second, true);
+    require(target.external || contains(target.address, 1, true), "Mach-O call target is outside executable object sections");
+    return target;
 }
 
 bool ObjectLayout::contains(uint64_t address, uint64_t length, bool executable) const {
@@ -226,6 +256,7 @@ static std::string relocateRecord(const Image &image, ObjectLayout &layout, Stri
                                   Relocations &relocations) {
     std::string normalized = raw.str();
     const uint64_t recordAddress = metadata.address + offset;
+    bool foundMachCall = false;
     for (const auto &field : addressFields(raw, shape)) {
         const uint64_t value = read<uint64_t>(raw, field.offset);
         auto it = relocations.find(offset + field.offset);
@@ -233,9 +264,16 @@ static std::string relocateRecord(const Image &image, ObjectLayout &layout, Stri
         require(it != relocations.end(), "missing LLPM object relocation");
         const uint64_t fieldAddress = recordAddress + field.offset;
         auto target = resolveField(image, layout, it->second, fieldAddress, value, field.kind);
+        if (shape.addressMode == LLAM_LLPM2_ADDRESS_MACH_CALLREF && field.kind == FieldKind::DirectTarget) {
+            require(!target.external, "external Mach-O call reference location");
+            target = layout.resolveMachCallReference(target.address);
+            foundMachCall = true;
+        }
         write(normalized, field.offset, target.address - fieldAddress);
         relocations.erase(it);
     }
+    require(shape.addressMode != LLAM_LLPM2_ADDRESS_MACH_CALLREF || foundMachCall,
+            "Mach-O record has no direct call reference");
     write<uint32_t>(normalized, 52, 0);
     return normalized;
 }
@@ -245,9 +283,10 @@ static std::vector<Record> readObjectRecords(const Image &image, ObjectLayout &l
     auto relocations = metadataRelocations(image, metadata);
     std::vector<Record> records;
     for (uint64_t cursor = 0; cursor < metadata.bytes.size();) {
-        const auto shape = validateShape(metadata.bytes.substr(cursor), image, image.format == Format::Pe);
+        const auto shape = validateShape(metadata.bytes.substr(cursor), image, true);
         require(!(shape.flags & LLAM_LLPM2_LINK_VERIFIED) &&
-                (image.format != Format::Pe || shape.addressMode == 1), "object metadata has an invalid address mode or seal");
+                (image.format != Format::Pe || shape.addressMode == LLAM_LLPM2_ADDRESS_PE_RVA),
+                "object metadata has an invalid address mode or seal");
         auto normalized = relocateRecord(image, layout, metadata.bytes.substr(cursor, shape.size),
                                           shape, metadata, cursor, relocations);
         auto parsed = parseRecord(image, normalized, metadata.address + cursor);

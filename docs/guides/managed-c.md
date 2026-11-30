@@ -114,8 +114,9 @@ objects, optimizes the combined module, then qualifies and seals the generated
 machine code. On Mach-O and ELF, `-flto=thin` uses an LLD matching the LLVM
 plugin to resolve symbols and optimize each bitcode module. Compile separate
 objects with the same LTO flag used at link time. The driver also accepts `--llam-isel=fast` and
-`--llam-isel=global` on targets where LLVM supports those selectors. Both paths
-use the same final-machine and image checks. UBSan can use
+`--llam-isel=global` on targets where LLVM supports those selectors. LLVM can
+fall back to SelectionDAG for functions its GlobalISel backend cannot lower.
+All selectors use the same final-machine and image checks. UBSan can use
 `-fsanitize=undefined -fsanitize-trap=undefined` on AArch64 and x86_64.
 On Linux and macOS, a matching compiler-rt also provides a fatal diagnostic
 with `-fsanitize=undefined -fsanitize-minimal-runtime -fno-sanitize-recover=all`.

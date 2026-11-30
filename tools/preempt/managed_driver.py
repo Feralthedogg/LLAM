@@ -243,7 +243,7 @@ def compile_source(inv: Invocation, source: Path, ir: Path, profile: list[str], 
 def emit_managed_object(inv: Invocation, ir: Path, obj: Path, env: dict[str, str]) -> None:
     llc = str(llvm_tool(inv, "llc"))
     mir, labelled = (ir.with_suffix(suffix) for suffix in (".mir", ".labelled.mir"))
-    selection = {"fast": ["--fast-isel"], "global": ["--global-isel"],
+    selection = {"fast": ["--fast-isel"], "global": ["--global-isel", "--global-isel-abort=0"],
                  "dag": ["--global-isel=false", "--fast-isel=false"]}
     base = [llc, "--enable-new-pm=0", "-relocation-model=pic", *selection.get(inv.selector, [])]
     run([*base, "-O2", "-stop-after=unpack-mi-bundles", str(ir), "-o", str(mir)], env)

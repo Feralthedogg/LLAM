@@ -513,6 +513,12 @@ public:
 
         std::string Assembly;
         raw_string_ostream OS(Assembly);
+        const bool MachCallReferences = T.isOSDarwin() && !Arm &&
+            llvm::any_of(Calls, [](const CallRecord &Call) {
+                return !Call.Target.empty() && !(Call.Flags & LLAM_LLPM2_CALL_INDIRECT);
+            });
+        const unsigned AddressMode = MachCallReferences ? LLAM_LLPM2_ADDRESS_MACH_CALLREF :
+            T.isOSWindows() ? LLAM_LLPM2_ADDRESS_PE_RVA : 0U;
         const bool EmitAnchor = !AnchorEmitted;
         StringRef Build = F.getFnAttribute("llam.managed.build").getValueAsString();
         if (Build.size() != 32U) report_fatal_error("LLAM invalid build identity");
@@ -536,7 +542,7 @@ public:
            << ((std::getenv("LLAM_MANAGED_REQUIRED") != nullptr ? LLAM_LLPM2_REQUIRED : 0U) |
                LLAM_LLPM2_MACHINE_VERIFIED | LLAM_LLPM2_IMMUTABLE_TEXT | LLAM_LLPM2_IMAGE_ANCHOR |
                (Bindings != nullptr ? LLAM_LLPM2_GUARD_BINDINGS : 0U)) << ','
-           << (T.isOSWindows() ? 1 : 0) << "\n.byte ";
+           << AddressMode << "\n.byte ";
         for (unsigned I = 0U; I < 16U; ++I) {
             unsigned Byte;
             if (Build.substr(I * 2U, 2U).getAsInteger(16, Byte)) report_fatal_error("LLAM invalid build identity");
@@ -586,7 +592,16 @@ public:
             Address(Call.Begin->getName());
             Address(Call.End->getName());
             if (Call.Target.empty()) OS << ".quad 0\n";
-            else Address(Call.Target);
+            else if (MachCallReferences && !(Call.Flags & LLAM_LLPM2_CALL_INDIRECT)) {
+                // X86 Mach-O cannot subtract a location from an undefined symbol.
+                // Carry the target through a branch relocation in a text section.
+                const auto *Temporary = Context.createNamedTempSymbol("llam_callee");
+                const auto *Reference = Context.createLinkerPrivateSymbol(Temporary->getName());
+                Address(Reference->getName());
+                OS << ".section __TEXT," LLAM_LLPM2_MACH_CALLREF_SECTION ",regular,pure_instructions\n"
+                   << Reference->getName() << ":\ncallq " << Call.Target
+                   << "\n.section __TEXT,__llam_managed,regular\n";
+            } else Address(Call.Target);
             OS << ".quad " << Call.Type << ',' << Call.Contract << '\n';
         }
         if (!T.isOSDarwin() && !T.isOSWindows()) {
@@ -602,8 +617,7 @@ public:
             OS << ".text\n";
         }
         else OS << ".popsection\n";
-        // Section directives emit no text. Keep the carrier before terminators
-        // so the labelled MIR remains valid even with machine verification on.
+        // Keep this out-of-line section data before terminators in the MIR.
         BuildMI(Last, Last.begin(), DebugLoc(), TII.get(TargetOpcode::INLINEASM))
             .addExternalSymbol(MF.createExternalSymbolName(Assembly))
             .addImm(InlineAsm::Extra_HasSideEffects);

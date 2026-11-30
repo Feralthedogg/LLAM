@@ -15,7 +15,7 @@
  * See LICENSE.
  */
 
-#include "metadata.h"
+#include "code.h"
 
 #include "llvm/ADT/SmallVector.h"
 
@@ -30,7 +30,15 @@ void ParsedRecord::operator()(llam_llpm2_t *record) const {
     delete record;
 }
 
-Shape validateShape(StringRef record, const Image &image, bool allowPeAddresses) {
+static bool validAddressMode(const Image &image, const Shape &shape, bool allowUnsealedAddresses) {
+    if (shape.addressMode == 0) return true;
+    if (!allowUnsealedAddresses || (shape.flags & LLAM_LLPM2_LINK_VERIFIED)) return false;
+    if (shape.addressMode == LLAM_LLPM2_ADDRESS_PE_RVA) return image.format == Format::Pe;
+    return shape.addressMode == LLAM_LLPM2_ADDRESS_MACH_CALLREF && image.format == Format::MachO &&
+        image.arch == LLAM_PREEMPT_METADATA_ARCH_X86_64;
+}
+
+Shape validateShape(StringRef record, const Image &image, bool allowUnsealedAddresses) {
     (void)slice(record, 0, LLAM_LLPM2_HEADER_BYTES);
     require(read<uint32_t>(record, 0) == LLAM_PREEMPT_METADATA_MAGIC &&
             read<uint16_t>(record, 4) == LLAM_LLPM2_VERSION &&
@@ -52,7 +60,7 @@ Shape validateShape(StringRef record, const Image &image, bool allowPeAddresses)
     constexpr uint32_t compilerFlags = LLAM_LLPM2_MACHINE_VERIFIED | LLAM_LLPM2_IMMUTABLE_TEXT | LLAM_LLPM2_IMAGE_ANCHOR;
     require(read<uint64_t>(record, 72) == LLAM_LLPM2_PROFILE_LLVM23 &&
             (s.flags & compilerFlags) == compilerFlags && !(s.flags & ~63U) &&
-            (s.addressMode == 0 || (allowPeAddresses && s.addressMode == 1 && !(s.flags & LLAM_LLPM2_LINK_VERIFIED))) &&
+            validAddressMode(image, s, allowUnsealedAddresses) &&
             (read<uint64_t>(record, 112) || read<uint64_t>(record, 120)), "unqualified LLPM compiler contract");
     require(s.entries > 0 && s.entries <= LLAM_LLPM2_MAX_ENTRIES && s.ranges <= LLAM_LLPM2_MAX_RANGES &&
             s.calls <= LLAM_LLPM2_MAX_CALLS && s.size <= LLAM_LLPM2_MAX_BYTES && s.size <= record.size(),
@@ -109,6 +117,29 @@ static std::string convertPeAddresses(const Image &image, StringRef raw, const S
     return record;
 }
 
+static std::string convertMachCallReferences(const Image &image, StringRef raw, const Shape &shape, uint64_t address) {
+    std::string record = raw.str();
+    bool found = false;
+    for (const auto &field : addressFields(raw, shape)) {
+        if (field.kind != FieldKind::DirectTarget) continue;
+        const uint64_t origin = address_add(address, field.offset);
+        const auto reference = displaced(origin, read<int64_t>(raw, field.offset));
+        require(reference.has_value(), "Mach-O call reference address overflow");
+        const auto &section = image.executable(*reference, 5);
+        require(section.name == LLAM_LLPM2_MACH_CALLREF_SECTION, "Mach-O call reference is outside its section");
+        const auto bytes = slice(image.bytes(), address_add(section.offset, *reference - section.address), 5);
+        require(read<uint8_t>(bytes, 0) == 0xe8, "invalid Mach-O call reference opcode");
+        const auto target = displaced(address_add(*reference, 5), read<int32_t>(bytes, 1));
+        require(target.has_value(), "Mach-O call reference target overflow");
+        (void)image.executable(*target, 1);
+        write(record, field.offset, *target - origin);
+        found = true;
+    }
+    require(found, "Mach-O record has no direct call reference");
+    write<uint32_t>(record, 52, 0);
+    return record;
+}
+
 RecordData parseRecord(const Image &image, StringRef record, uint64_t address) {
     llam_llpm2_requirements_t requirements{};
     requirements.architecture = image.arch;
@@ -152,11 +183,14 @@ std::vector<Record> readRecords(const Image &image, bool seal, uint64_t identity
     const StringRef bytes = slice(image.bytes(), section.offset, section.size);
     std::vector<Record> records;
     for (uint64_t cursor = 0; cursor < bytes.size();) {
-        const Shape shape = validateShape(bytes.substr(cursor), image, seal && image.format == Format::Pe);
+        const Shape shape = validateShape(bytes.substr(cursor), image, seal);
         const uint64_t address = address_add(section.address, cursor);
         const StringRef raw = bytes.substr(cursor, shape.size);
         std::string normalized;
-        if (shape.addressMode == 1) normalized = convertPeAddresses(image, raw, shape, address);
+        if (shape.addressMode == LLAM_LLPM2_ADDRESS_PE_RVA)
+            normalized = convertPeAddresses(image, raw, shape, address);
+        else if (shape.addressMode == LLAM_LLPM2_ADDRESS_MACH_CALLREF)
+            normalized = convertMachCallReferences(image, raw, shape, address);
         auto data = parseRecord(image, normalized.empty() ? raw : StringRef(normalized), address);
         const auto &header = data->header;
         if (!seal) {

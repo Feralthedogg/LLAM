@@ -474,6 +474,14 @@ class Record:
     anchor_id: bytes
 
 
+def macho_call_target(image: Image, reference: int) -> int:
+    section = image.executable_section(reference, 5)
+    require(section.name == "__llam_callref", "Mach-O call reference is outside its section")
+    opcode, displacement = unpack(image.read_pc(reference, 5), 0, "Bi")
+    require(opcode == 0xE8, "invalid Mach-O call reference opcode")
+    return reference + 5 + displacement
+
+
 def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]:
     section = image.metadata()
     cursor = section.offset
@@ -489,8 +497,10 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
                 "unknown LLPM v2 layout")
         require((arch, abi) == (image.architecture, image.abi) and
                 (mmaj, mmin, rmaj, rmin, endian) == (1, 0, 2, 2, 1), "LLPM target/ABI mismatch")
+        pe_rva = image.kind == "pe" and optional == 1
+        mach_callrefs = image.kind == "macho" and arch == 1 and optional == 2
         require(toolchain == PROFILE and flags & ~63 == 0 and flags & 26 == 26 and
-                (optional == 0 or (allow_unsealed and image.kind == "pe" and optional == 1 and not flags & 4)) and
+                (optional == 0 or (allow_unsealed and not flags & 4 and (pe_rva or mach_callrefs))) and
                 (reserved0 != 0 or reserved1 != 0), "unqualified LLPM compiler contract")
         require(0 < ne <= 4096 and nr <= 65536 and nc <= 65536 and total <= MAX_RECORD_BYTES and
                 total <= end - cursor, "LLPM bounds")
@@ -500,7 +510,7 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
         record_address = section.address + cursor - section.offset
         address_fixups = []
         def address(offset: int) -> int:
-            if optional == 1:
+            if pe_rva:
                 rva, = unpack(image.data, cursor + offset, "Q")
                 require(rva <= 0xFFFFFFFF, "noncanonical COFF RVA64")
                 result = image.base + rva
@@ -586,6 +596,9 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
                     target = 0
                 else:
                     target = address(coff + 24)
+                    if mach_callrefs and not cflags & 1:
+                        target = macho_call_target(image, target)
+                        address_fixups.append((cursor + coff + 24, target - record_address - coff - 24))
                 call_type, contract_id = unpack(image.data, cursor + coff + 32, "QQ")
                 low, high = (native, native_end) if native_call and not boundary else (begin, finish)
                 require(owner == i and effect < 5 and cflags in (0, 4, 13, 21, 37, 65) and
@@ -623,6 +636,7 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
             next_call += ncall
             previous_end = finish
         require(next_range == nr and next_call == nc, "unowned LLPM rows")
+        require(not mach_callrefs or address_fixups, "Mach-O record has no direct call reference")
         records.append(Record(cursor, flags, build_id, identity, entries, address_fixups,
                               struct.pack("<QQ", reserved0, reserved1)))
         cursor += total

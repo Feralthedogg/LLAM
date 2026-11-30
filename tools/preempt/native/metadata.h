@@ -52,7 +52,7 @@ struct EntryView {
     ArrayRef<llam_llpm2_call_t> calls;
 };
 
-Shape validateShape(StringRef record, const Image &image, bool allowPeAddresses);
+Shape validateShape(StringRef record, const Image &image, bool allowUnsealedAddresses);
 std::vector<AddressField> addressFields(StringRef record, const Shape &shape);
 RecordData parseRecord(const Image &image, StringRef record, uint64_t address);
 std::vector<Record> readRecords(const Image &image, bool seal, uint64_t identity);
