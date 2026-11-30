@@ -113,11 +113,40 @@ jobs:
           LLAM_STRESS_DYNAMIC_LIVE_POLL_MONITOR_US=1000 \
           ./stress
 
-      - name: Build pinned LLVM for Intel macOS
+      - name: Restore pinned LLVM for Intel macOS
         if: matrix.target == 'macos-x86_64'
+        id: intel-llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/llam-llvm-intel/build/bin
+            ${{ runner.temp }}/llam-llvm-intel/build/include
+            ${{ runner.temp }}/llam-llvm-intel/build/lib
+            ${{ runner.temp }}/llam-llvm-intel/source/llvm/include
+          key: llvm-macos-15-intel-${{ hashFiles('scripts/build_managed_llvm_darwin_x86_64.sh') }}
+
+      - name: Build pinned LLVM for Intel macOS
+        if: matrix.target == 'macos-x86_64' && steps.intel-llvm.outputs.cache-hit != 'true'
         timeout-minutes: 150
+        run: bash scripts/build_managed_llvm_darwin_x86_64.sh "$RUNNER_TEMP/llam-llvm-intel"
+
+      - name: Save pinned LLVM for Intel macOS
+        if: matrix.target == 'macos-x86_64' && steps.intel-llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/llam-llvm-intel/build/bin
+            ${{ runner.temp }}/llam-llvm-intel/build/include
+            ${{ runner.temp }}/llam-llvm-intel/build/lib
+            ${{ runner.temp }}/llam-llvm-intel/source/llvm/include
+          key: ${{ steps.intel-llvm.outputs.cache-primary-key }}
+
+      - name: Check the native Intel LLVM toolchain
+        if: matrix.target == 'macos-x86_64'
         run: |
-          bash scripts/build_managed_llvm_darwin_x86_64.sh "$RUNNER_TEMP/llam-llvm-intel"
+          llvm="$RUNNER_TEMP/llam-llvm-intel/build"
+          test "$("$llvm/bin/llvm-config" --version)" = 23.1.2
+          test "$(lipo -archs "$llvm/lib/libLLVM.dylib")" = x86_64
           printf 'LLAM_INTEL_LLVM_PREFIX=%s\n' "$RUNNER_TEMP/llam-llvm-intel/build" >> "$GITHUB_ENV"
 
       - name: Build and qualify managed producer
