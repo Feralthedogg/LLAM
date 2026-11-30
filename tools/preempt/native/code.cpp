@@ -257,7 +257,7 @@ bool Decoder::ordinary(StringRef mnemonic, const MCInst &inst, bool locked) {
     if (arm) {
         auto [base, suffix] = mnemonic.split('.');
         static constexpr StringRef lanes[] = {"8b", "16b", "4h", "8h", "2s", "4s", "1d", "2d"};
-        static constexpr StringRef laneMoves[] = {"mov", "ins", "dup", "umov", "smov"};
+        static constexpr StringRef laneMoves[] = {"mov", "ins", "dup", "umov", "smov", "ld1", "st1"};
         const bool laneOp = llvm::is_contained(lanes, suffix);
         const bool laneMove = llvm::is_contained(laneMoves, base) && suffix.size() == 1 &&
                               StringRef("bhsd").contains(suffix);

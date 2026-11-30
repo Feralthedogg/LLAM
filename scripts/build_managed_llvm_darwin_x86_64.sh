@@ -45,6 +45,8 @@ cmake -S "$work/source/llvm" -B "$work/build" -G Ninja \
     -DLLVM_INCLUDE_BENCHMARKS=OFF -DLLVM_INCLUDE_DOCS=OFF \
     -DLLVM_PARALLEL_LINK_JOBS=2
 cmake --build "$work/build" --parallel "$(sysctl -n hw.logicalcpu)" --target \
-    clang clang-resource-headers lld opt llc llvm-config llvm-link llvm-objcopy llvm-objdump llvm-nm
+    clang++ ld64.lld opt llc llvm-config llvm-link llvm-objcopy llvm-objdump llvm-nm
 test "$("$work/build/bin/llvm-config" --version)" = "$version"
 test "$(lipo -archs "$work/build/bin/opt")" = x86_64
+"$work/build/bin/clang++" --version
+"$work/build/bin/ld64.lld" --version
