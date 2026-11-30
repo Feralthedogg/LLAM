@@ -31,6 +31,7 @@
 
 #define LLAM_WINDOWS_ASYNC_CONTEXT_FLAGS (CONTEXT_ALL | CONTEXT_XSTATE)
 #define LLAM_WINDOWS_ASYNC_AVX512_XSTATE UINT64_C(0xe0)
+#define LLAM_WINDOWS_ASYNC_CET_XSTATE UINT64_C(0x800)
 #define LLAM_WINDOWS_ASYNC_SUPPORTED_XSTATE (UINT64_C(0x807) | LLAM_WINDOWS_ASYNC_AVX512_XSTATE)
 #define LLAM_WINDOWS_ASYNC_CAPSULE_BUDGET UINT64_C(67108864)
 
@@ -2491,10 +2492,7 @@ llam_windows_async_try_capture_worker(llam_runtime_t *rt, unsigned id,
     redirected->context->Rcx =
         (DWORD64)(uintptr_t)binding->scheduler;
     redirected->context->EFlags &= ~0x400U;
-    /* Worker-local shadow-stack/debug state is outside the portable restore
-     * contract. The ordinary native profile already probes XSTATE support. */
-    op->bank->peer_context = (valid_features & UINT64_C(0x800)) == 0U &&
-        (captured->context->Dr7 & ~UINT64_C(0x400)) == 0U;
+    op->bank->peer_context = (captured->context->Dr7 & ~UINT64_C(0x400)) == 0U;
     if (!llam_windows_async_lifetime_op_capture_committed(op)) {
         if (llam_windows_async_remote_resume(control, op->native_thread) != 1U) {
             llam_windows_async_uncertain_transaction();
@@ -2521,6 +2519,21 @@ llam_windows_async_capture_result_t
 llam_windows_async_lifetime_try_capture_primary(llam_runtime_t *rt,
                                                 llam_windows_async_operation_t *op) {
     return llam_windows_async_try_capture_worker(rt, 0U, op);
+}
+
+static PCONTEXT llam_windows_async_restore_context(llam_windows_async_bank_t *bank) {
+    PCONTEXT captured = bank->captured.context;
+    if (!bank->migrated) return captured;
+    PCONTEXT peer = bank->redirected.context;
+    DWORD64 features;
+    /* The qualified profile refused active shadow stacks during startup.
+     * CET is still represented in some XSTATE masks. Preserve the receiving
+     * thread's CET state by requesting only the other captured components. */
+    if (!GetXStateFeaturesMask(captured, &features) ||
+        !CopyContext(peer, captured->ContextFlags, captured) ||
+        !SetXStateFeaturesMask(peer, features & ~LLAM_WINDOWS_ASYNC_CET_XSTATE))
+        llam_windows_async_uncertain_transaction();
+    return peer;
 }
 
 /* Accepted restore service can survive shutdown revocation, but never an
@@ -2631,8 +2644,7 @@ bool llam_windows_async_lifetime_try_restore(llam_windows_async_operation_t *op)
             llam_windows_async_uncertain_transaction();
         return false;
     }
-    if (!SetThreadContext(op->native_thread,
-                          op->bank->captured.context)) {
+    if (!SetThreadContext(op->native_thread, llam_windows_async_restore_context(op->bank))) {
         llam_windows_async_uncertain_transaction();
     }
 #if defined(LLAM_ENABLE_TEST_HOOKS)
@@ -4118,8 +4130,14 @@ void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime) {
 
 bool llam_windows_async_test_peer_restore_drained(const llam_runtime_t *runtime) {
     llam_windows_async_stats_t stats;
-    return llam_windows_async_lifetime_stats(runtime, &stats) && stats.peer_restores > 0U &&
-        stats.captures == stats.restores && stats.binding_ops == 0U && stats.execution_debt == 0U;
+    if (!llam_windows_async_lifetime_stats(runtime, &stats)) return false;
+    if (stats.peer_restores > 0U && stats.captures == stats.restores &&
+        stats.binding_ops == 0U && stats.execution_debt == 0U) return true;
+    fprintf(stderr, "Windows peer restore: peers=%llu captures=%llu restores=%llu readers=%llu debt=%llu\n",
+        (unsigned long long)stats.peer_restores, (unsigned long long)stats.captures,
+        (unsigned long long)stats.restores, (unsigned long long)stats.binding_ops,
+        (unsigned long long)stats.execution_debt);
+    return false;
 }
 #endif
 
