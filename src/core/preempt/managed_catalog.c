@@ -832,9 +832,8 @@ static bool llam_managed_imports_ready(const llam_managed_catalog_t *catalog) {
                 if ((bridge->flags & LLAM_LLPM2_ENTRY_MANAGED_IMPORT) == 0U) continue;
                 const llam_llpm2_call_t *call = &record->calls[bridge->first_call];
                 uintptr_t actual;
-                if (!llam_managed_image_readonly(&module->image, call->native_target, sizeof(actual)))
+                if (!llam_managed_image_read_managed_import(&module->image, call->native_target, &actual))
                     return false;
-                memcpy(&actual, (const void *)call->native_target, sizeof(actual));
                 const llam_managed_extent_t *extent = llam_managed_index_find_extent(&catalog->index, actual);
                 const llam_llpm2_entry_t *target = extent != NULL ? extent->body : NULL;
                 if (target == NULL || target->managed_entry != actual ||

@@ -78,6 +78,15 @@ void Image::checkImmutable(uint64_t address, uint64_t size) const {
     }, "guard bindings are not in uniquely immutable image data");
 }
 
+void Image::checkManagedImport(uint64_t address) const {
+    if (format != Format::Pe) return;
+    const auto *iat = cast<COFFObjectFile>(*object).getDataDirectory(COFF::IAT);
+    require(iat && iat->RelativeVirtualAddress && iat->Size >= 8, "managed PE import requires an eager import table");
+    const uint64_t first = address_add(base, iat->RelativeVirtualAddress);
+    require(address >= first && (address - first) % 8 == 0 && address - first <= uint64_t(iat->Size) - 8,
+            "managed PE binding is outside the eager import table");
+}
+
 uint64_t fnvBytes(uint64_t hash, StringRef bytes) {
     for (uint8_t byte : bytes.bytes()) hash = (hash ^ byte) * UINT64_C(1099511628211);
     return hash;

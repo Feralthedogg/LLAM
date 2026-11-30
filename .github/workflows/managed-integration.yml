@@ -275,6 +275,34 @@ jobs:
           "$LLAM_MANAGED_NATIVE_VERIFY" --seal-and-verify "$build/managed-cpu.dll"
           "$build/test_managed_windows_compiler.exe" "$(cygpath -am "$build/managed-cpu.dll")"
           "$build/test_managed_windows_compiler.exe" "$(cygpath -am "$build/managed-cpu.dll")" --migration
+      - name: Call between independently sealed Windows DLLs
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          build=build/windows-native
+          export LLAM_LLVM_BIN="$(cygpath -am /ucrt64/bin)"
+          export LLAM_MANAGED_PLUGIN="$(cygpath -am "$build/llam_managed_pass.dll")"
+          export LLAM_MANAGED_NATIVE_VERIFY="$(cygpath -am "$build/llam-managed-verify.exe")"
+          export MSYS2_ARG_CONV_EXCL='*'
+          python -B tools/preempt/managed_driver.py --target=x86_64-w64-windows-gnu -Iinclude \
+            -DLLAM_TEST_PE_PROVIDER -c tests/fixtures/managed/pe_import.c -o "$build/managed-provider.obj"
+          lld-link /dll /noentry /debug /opt:noicf /machine:x64 "/out:$build/managed-provider.dll" \
+            "$build/managed-provider.obj" "$build/libllam_runtime_shared.dll.a"
+          "$LLAM_MANAGED_NATIVE_VERIFY" --seal-and-verify "$build/managed-provider.dll"
+          for variant in qualified wrong-type; do
+            flags=()
+            mode=--cross-image
+            if [ "$variant" = wrong-type ]; then
+              flags=(-DLLAM_TEST_PE_WRONG_TYPE)
+              mode=--cross-image-wrong-type
+            fi
+            python -B tools/preempt/managed_driver.py --target=x86_64-w64-windows-gnu -Iinclude \
+              "${flags[@]}" -c tests/fixtures/managed/pe_import.c -o "$build/managed-$variant.obj"
+            lld-link /dll /noentry /debug /opt:noicf /machine:x64 "/out:$build/managed-$variant.dll" \
+              "$build/managed-$variant.obj" "$build/managed-provider.lib" "$build/libllam_runtime_shared.dll.a"
+            "$LLAM_MANAGED_NATIVE_VERIFY" --seal-and-verify "$build/managed-$variant.dll"
+            "$build/test_managed_windows_compiler.exe" "$(cygpath -am "$build/managed-$variant.dll")" "$mode"
+          done
       - name: Build the async runtime with Visual Studio and MASM
         shell: pwsh
         run: |

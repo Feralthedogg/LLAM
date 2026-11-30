@@ -96,26 +96,42 @@ void lowerFiniteIndirectCalls(Module &M) {
 }
 
 bool crossImageTarget(const Module &M) {
-    return M.getTargetTriple().isOSLinux() || M.getTargetTriple().isOSDarwin();
+    const Triple &Target = M.getTargetTriple();
+    return Target.isOSLinux() || Target.isOSDarwin() ||
+           (Target.isOSWindows() && Target.getArch() == Triple::x86_64);
 }
 
 std::string managedExportName(const Function &F) {
-    return ("__llam_managed_export." + F.getName()).str();
+    return (LLAM_LLPM2_MANAGED_EXPORT_PREFIX + F.getName()).str();
+}
+
+GlobalVariable *managedImportSlot(Module &M, Function &Target) {
+    const bool Pe = M.getTargetTriple().isOSWindows();
+    std::string ExportName = managedExportName(Target);
+    std::string SlotName = (Pe ? LLAM_LLPM2_PE_IMPORT_PREFIX : "__llam_import_slot.") + Target.getName().str();
+    if (M.getNamedValue(ExportName) != nullptr || M.getNamedValue(SlotName) != nullptr)
+        report_fatal_error("LLAM managed import/export name is reserved");
+    Constant *Initializer = Pe ? nullptr :
+        Function::Create(Target.getFunctionType(), GlobalValue::ExternalLinkage, ExportName, &M);
+    auto *Slot = new GlobalVariable(M, Target.getType(), true,
+        Pe ? GlobalValue::ExternalLinkage : GlobalValue::InternalLinkage, Initializer, SlotName);
+    if (Pe) {
+        // The linker defines this symbol at the loader's eager IAT slot.
+        Slot->setDSOLocal(true);
+    } else {
+        Slot->setExternallyInitialized(true);
+        appendToCompilerUsed(M, {Slot});
+    }
+    Slot->setAlignment(Align(8));
+    return Slot;
 }
 
 Function *createManagedImport(Module &M, Function &Target) {
     if (!crossImageTarget(M) || !Target.isDeclaration() || !llam::scalarCABI(Target))
-        report_fatal_error("LLAM managed imports require a portable external C function on ELF or Mach-O");
-    std::string ExportName = managedExportName(Target);
-    if (M.getNamedValue(ExportName) != nullptr) report_fatal_error("LLAM managed export name is reserved");
-    auto *Export = Function::Create(Target.getFunctionType(), GlobalValue::ExternalLinkage, ExportName, &M);
+        report_fatal_error("LLAM managed imports require a portable external C function on ELF, Mach-O or x64 PE");
     auto *Bridge = Function::Create(Target.getFunctionType(), GlobalValue::InternalLinkage,
         ("__llam_import." + Target.getName()).str(), &M);
-    auto *Slot = new GlobalVariable(M, Export->getType(), true, GlobalValue::InternalLinkage,
-        Export, ("__llam_import_slot." + Target.getName()).str());
-    Slot->setExternallyInitialized(true);
-    Slot->setAlignment(Align(8));
-    appendToCompilerUsed(M, {Slot});
+    auto *Slot = managedImportSlot(M, Target);
     Bridge->addFnAttr(Attribute::NoInline);
     Bridge->addFnAttr("llam.foreign.effect", "0");
     Bridge->addFnAttr("llam.managed.class", "0");
@@ -127,11 +143,11 @@ Function *createManagedImport(Module &M, Function &Target) {
     Bridge->addFnAttr("llam.runtime.binding", Slot->getName());
     Bridge->addFnAttr("llam.runtime.contract", "0");
     IRBuilder<> B(BasicBlock::Create(M.getContext(), "managed.import", Bridge));
-    LoadInst *Pointer = B.CreateLoad(Export->getType(), Slot);
+    LoadInst *Pointer = B.CreateLoad(Target.getType(), Slot);
     Pointer->setVolatile(true);
     SmallVector<Value *, 8> Args;
     for (Argument &Arg : Bridge->args()) Args.push_back(&Arg);
-    CallInst *Call = B.CreateCall(Export->getFunctionType(), Pointer, Args);
+    CallInst *Call = B.CreateCall(Target.getFunctionType(), Pointer, Args);
     Call->setTailCallKind(CallInst::TCK_NoTail);
     if (Bridge->getReturnType()->isVoidTy()) B.CreateRetVoid();
     else B.CreateRet(Call);
@@ -612,6 +628,7 @@ public:
                 GlobalAlias *Alias = GlobalAlias::create(Body->getValueType(), Body->getAddressSpace(),
                     GlobalValue::ExternalLinkage, ExportName, Body, &M);
                 Alias->setVisibility(GlobalValue::DefaultVisibility);
+                if (M.getTargetTriple().isOSWindows()) Alias->setDLLStorageClass(GlobalValue::DLLExportStorageClass);
                 appendToCompilerUsed(M, {Alias});
             }
             Bodies[Native] = Body;

@@ -141,6 +141,7 @@ class Image:
     anchor_symbols: dict[str, int] = field(default_factory=dict)
     executable_regions: list[Section] = field(default_factory=list)
     anchor_sizes: dict[str, int] = field(default_factory=dict)
+    pe_iat: tuple[int, int] = (0, 0)
 
     def executable_section(self, address: int, size: int = 1) -> Section:
         matches = [s for s in self.sections if s.executable and s.contains(address, size)]
@@ -411,7 +412,8 @@ def read_pe(data: bytes) -> Image:
                         require(not any(s.executable and s.contains(target) for s in sections),
                                 "PE executable relocation requires an unsupported restore profile")
                 cursor += block_size
-    return Image(data, "pe", 1, 3, base, build_id, sections, False, anchors)
+    iat = unpack(data, optional + 112 + 12 * 8, "II") if directories > 12 else (0, 0)
+    return Image(data, "pe", 1, 3, base, build_id, sections, False, anchors, pe_iat=iat)
 
 
 def read_image(path: Path) -> Image:
@@ -543,7 +545,7 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
             managed_import = bool(eflags & 32)
             require(not boundary or (cls == 0 and eflags & 1 and bindings and not native_end and native == begin),
                     "guarded foreign boundary shape is invalid")
-            require(not managed_import or (runtime_bridge and abi != 3 and effects == 1),
+            require(not managed_import or (runtime_bridge and effects == 1),
                     "managed import bridge shape is invalid")
             require(not runtime_bridge or (cls == 0 and eflags == (49 if managed_import else 17) and
                                            (managed_import or effects in (2, 16)) and not bindings and
@@ -591,12 +593,15 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
                         previous_site < site < continuation <= high and low <= site and
                         effects & (1 << effect), "unqualified call/effect")
                 if runtime_call:
-                    operation = ((effect == 0 and contract_id == 0) if managed_import else
-                                 (effect == runtime_contract_effect(contract_id) and
-                                  call_type == runtime_contract_type(contract_id, arch, abi)))
+                    operation = bridge_operation(managed_import, effect, contract_id, call_type, arch, abi)
                     require(runtime_bridge and cflags == 65 and call_type == type_id and operation,
                             "runtime bridge call/ABI contract mismatch")
                     image.immutable_data(target, 8)
+                    if managed_import and image.kind == "pe":
+                        iat_rva, iat_size = image.pe_iat
+                        offset = target - image.base - iat_rva
+                        require(iat_rva and 0 <= offset <= iat_size - 8 and offset % 8 == 0,
+                                "managed PE binding is outside the eager import table")
                 elif guard:
                     require(native_call and cflags & 1 and effect == 1 and guard in (8, 16) and
                             not cflags & 32 and target == bindings + (8 if guard == 16 else 0),
@@ -848,8 +853,9 @@ def native_thunk(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
             guard = call.flags & 24
             if guard or runtime_bridge:
                 if runtime_bridge:
-                    require(call.flags == 65 and call.effect == runtime_contract_effect(call.contract_id) and call.type_id == entry.type_id and
-                            call.type_id == runtime_contract_type(call.contract_id, architecture, native_abi),
+                    require(call.flags == 65 and call.type_id == entry.type_id and
+                            bridge_operation(bool(entry.flags & 32), call.effect, call.contract_id, call.type_id,
+                                             architecture, native_abi),
                             "invalid runtime bridge ABI")
                 else:
                     require(call.type_id == abi_hash(f"void ():0:{architecture}:{native_abi}"), "invalid native guard ABI")
@@ -1025,6 +1031,14 @@ def runtime_contract_effect(contract_id: int) -> int:
     contract = runtime_contracts().get(contract_id)
     require(contract is not None, "unknown SDK runtime contract")
     return contract[1]
+
+
+def bridge_operation(managed_import: bool, effect: int, contract_id: int, type_id: int,
+                     architecture: int, native_abi: int) -> bool:
+    if managed_import:
+        return effect == 0 and contract_id == 0
+    return (effect == runtime_contract_effect(contract_id) and
+            type_id == runtime_contract_type(contract_id, architecture, native_abi))
 
 
 @dataclass

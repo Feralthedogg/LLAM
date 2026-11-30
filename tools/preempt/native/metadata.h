@@ -27,7 +27,7 @@ struct Shape {
     uint32_t entries, ranges, calls, flags, addressMode;
 };
 
-enum class FieldKind { Instruction, End, Immutable, DirectTarget };
+enum class FieldKind { Instruction, End, Immutable, ManagedBinding, DirectTarget };
 struct AddressField {
     uint64_t offset;
     FieldKind kind;

@@ -184,10 +184,16 @@ static SymbolAddress resolveMach(const Image &image, ObjectLayout &layout,
     return target;
 }
 
-static SymbolAddress resolveCoff(ObjectLayout &layout, ArrayRef<RelocationRef> rows, uint64_t raw, bool external) {
+static SymbolAddress resolveCoff(ObjectLayout &layout, ArrayRef<RelocationRef> rows, uint64_t raw, FieldKind kind) {
     require(rows.size() == 1 && rows.front().getType() == COFF::IMAGE_REL_AMD64_ADDR32NB && raw <= UINT32_MAX,
             "unsupported COFF LLPM relocation");
-    auto target = layout.resolve(rows.front(), external);
+    const bool managed = kind == FieldKind::ManagedBinding;
+    auto target = layout.resolve(rows.front(), managed || kind == FieldKind::DirectTarget);
+    if (managed) {
+        const StringRef name = checked(rows.front().getSymbol()->getName());
+        require(target.external && raw == 0 && name.starts_with(LLAM_LLPM2_PE_IMPORT_PREFIX),
+                "managed COFF binding must reference an imported managed symbol");
+    }
     target.address = address_add(target.address, raw);
     return target;
 }
@@ -204,11 +210,11 @@ static SymbolAddress resolveField(const Image &image, ObjectLayout &layout,
         target = resolveMach(image, layout, rows, field, int64_t(raw), external);
         break;
     case Format::Pe:
-        target = resolveCoff(layout, rows, raw, external);
+        target = resolveCoff(layout, rows, raw, kind);
         break;
     }
     if (!target.external) {
-        const bool data = kind == FieldKind::Immutable;
+        const bool data = kind == FieldKind::Immutable || kind == FieldKind::ManagedBinding;
         const size_t size = kind == FieldKind::End ? 0 : data ? 8 : 1;
         require(layout.contains(target.address, size, !data), "LLPM object relocation resolves outside its expected section");
     }

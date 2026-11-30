@@ -91,6 +91,40 @@ static void report_native_profile(void) {
     errno = saved_errno;
 }
 
+static int test_cross_image(HMODULE *module, bool wrong_type) {
+    llam_runtime_t *runtime = NULL;
+    llam_runtime_opts_t options;
+    llam_runtime_stats_t stats;
+    llam_task_fn importer = NULL, release = NULL;
+    llam_managed_cpu_workload_t work = {0};
+    int result = 1;
+
+    CHECK(task_symbol(*module, "llam_test_pe_task", &importer));
+    CHECK(task_symbol(*module, "llam_test_pe_release", &release));
+    CHECK(llam_runtime_opts_init(&options, sizeof(options)) == 0);
+    options.deterministic = 1U;
+    options.preempt_mode = LLAM_PREEMPT_STRICT;
+    CHECK(llam_runtime_create(&options, sizeof(options), &runtime) == 0);
+    CHECK(FreeLibrary(*module));
+    *module = NULL;
+    if (wrong_type) {
+        CHECK(llam_runtime_run_handle(runtime) == -1 && errno == EXDEV);
+        puts("Windows managed imports: mismatched provider type rejected before dispatch");
+    } else {
+        llam_task_t *task = llam_runtime_spawn_ex(runtime, importer, &work, NULL, 0U);
+        llam_task_t *peer = llam_runtime_spawn_ex(runtime, release, &work, NULL, 0U);
+        CHECK(task != NULL && peer != NULL && llam_runtime_run_handle(runtime) == 0);
+        CHECK(llam_join(task) == 0 && llam_join(peer) == 0 && work.result == 42U);
+        CHECK(llam_runtime_collect_stats_ex_handle(runtime, &stats, sizeof(stats)) == 0 &&
+              stats.ctx_switches >= 3U && stats.yields == 0U);
+        puts("Windows managed imports: pinned DLL call interrupted and resumed successfully");
+    }
+    result = 0;
+done:
+    llam_runtime_destroy(runtime);
+    return result;
+}
+
 int main(int argc, char **argv) {
     llam_runtime_t *runtime = NULL;
     llam_runtime_opts_t options;
@@ -109,11 +143,17 @@ int main(int argc, char **argv) {
     HANDLE completed = NULL, deadline = NULL, monitor = NULL;
     quantum_probe_t probe = {.result = -1};
     bool affine = false, automatic = false, migration = false;
+    bool cross_image = false, wrong_type = false;
     const char *path = NULL;
     int result = 1;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--affine") == 0) affine = true;
         else if (strcmp(argv[i], "--auto") == 0) automatic = true;
+        else if (strcmp(argv[i], "--cross-image") == 0) cross_image = true;
+        else if (strcmp(argv[i], "--cross-image-wrong-type") == 0) {
+            cross_image = true;
+            wrong_type = true;
+        }
 #if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
         else if (strcmp(argv[i], "--migration") == 0) migration = true;
 #endif
@@ -127,6 +167,10 @@ int main(int argc, char **argv) {
     CHECK(deadline != NULL);
     module = LoadLibraryA(path);
     CHECK(module != NULL);
+    if (cross_image) {
+        result = test_cross_image(&module, wrong_type);
+        goto done;
+    }
     original_module = module;
     CHECK(task_symbol(module, "managed_image_cpu_task", &cpu));
     CHECK(task_symbol(module, "managed_image_cpu_observer", &observer));

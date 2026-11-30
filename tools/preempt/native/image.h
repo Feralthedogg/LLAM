@@ -97,6 +97,7 @@ struct Image {
     const Region &metadata() const;
     const Region &executable(uint64_t address, uint64_t size) const;
     void checkImmutable(uint64_t address, uint64_t size) const;
+    void checkManagedImport(uint64_t address) const;
     uint64_t identity() const;
     StringRef formatName() const;
 };

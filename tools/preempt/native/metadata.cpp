@@ -86,7 +86,9 @@ std::vector<AddressField> addressFields(StringRef record, const Shape &shape) {
         const uint16_t flags = read<uint16_t>(record, row + 6);
         fields.push_back({row + 8, FieldKind::Instruction});
         fields.push_back({row + 16, FieldKind::End});
-        if (flags & (LLAM_LLPM2_CALL_GUARD_ENTER | LLAM_LLPM2_CALL_GUARD_LEAVE | LLAM_LLPM2_CALL_RUNTIME_BODY))
+        if ((flags & LLAM_LLPM2_CALL_RUNTIME_BODY) && read<uint16_t>(record, row + 4) == LLAM_LLPM2_EFFECT_MANAGED)
+            fields.push_back({row + 24, FieldKind::ManagedBinding});
+        else if (flags & (LLAM_LLPM2_CALL_GUARD_ENTER | LLAM_LLPM2_CALL_GUARD_LEAVE | LLAM_LLPM2_CALL_RUNTIME_BODY))
             fields.push_back({row + 24, FieldKind::Immutable});
         else if (!(flags & LLAM_LLPM2_CALL_INDIRECT))
             fields.push_back({row + 24, FieldKind::DirectTarget});
@@ -208,7 +210,10 @@ void verifyBindings(const Image &image, const EntryView &view) {
     if (e.guard_bindings) image.checkImmutable(e.guard_bindings, 16);
     for (const auto &call : view.calls) {
         require(call.effect < LLAM_LLPM2_EFFECT_UNKNOWN, "unqualified call effect");
-        if (call.flags & LLAM_LLPM2_CALL_RUNTIME_BODY) image.checkImmutable(call.native_target, 8);
+        if (call.flags & LLAM_LLPM2_CALL_RUNTIME_BODY) {
+            image.checkImmutable(call.native_target, 8);
+            if (e.flags & LLAM_LLPM2_ENTRY_MANAGED_IMPORT) image.checkManagedImport(call.native_target);
+        }
         else if (!(call.flags & LLAM_LLPM2_CALL_INDIRECT)) (void)image.executable(call.native_target, 1);
     }
 }

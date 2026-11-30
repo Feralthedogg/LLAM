@@ -89,6 +89,9 @@ enum llam_llpm2_entry_flag {
     LLAM_LLPM2_ENTRY_MANAGED_IMPORT = 32U
 };
 
+#define LLAM_LLPM2_MANAGED_EXPORT_PREFIX "__llam_managed_export."
+#define LLAM_LLPM2_PE_IMPORT_PREFIX "__imp_" LLAM_LLPM2_MANAGED_EXPORT_PREFIX
+
 enum llam_llpm2_call_flag {
     LLAM_LLPM2_CALL_INDIRECT = 1U,
     LLAM_LLPM2_CALL_TAIL = 2U,

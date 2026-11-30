@@ -40,7 +40,9 @@ extern void (*__llam_managed_target(void (*native_entry)(void)))(void);
 
 /** A typed managed import. Mark the provider definition with
  * LLAM_MANAGED_EXPORT. A managed runtime must admit and pin both images before
- * either can run. Portable imports are supported on ELF and Mach-O. */
+ * either can run. Portable imports are supported on ELF, Mach-O and x64 PE.
+ * PE consumers link against the provider's import library and use eager DLL
+ * loading. */
 extern void (*__llam_managed_import(void (*native_entry)(void)))(void);
 #define LLAM_MANAGED_EXPORT __attribute__((annotate("llam-managed-export;")))
 #define LLAM_MANAGED_IMPORT(function_name) \

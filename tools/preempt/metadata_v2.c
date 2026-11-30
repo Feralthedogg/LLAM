@@ -247,8 +247,7 @@ static llam_preempt_metadata_result_t validate(const llam_llpm2_t *m,
             e->guard_bindings == 0U || e->native_entry != e->code_begin)) {
             return LLAM_PREEMPT_METADATA_INVALID;
         }
-        if (managed_import && (!runtime_bridge || h->native_abi == LLAM_LLPM2_ABI_WIN64 ||
-                              e->effects != (UINT32_C(1) << LLAM_LLPM2_EFFECT_MANAGED))) {
+        if (managed_import && (!runtime_bridge || e->effects != (UINT32_C(1) << LLAM_LLPM2_EFFECT_MANAGED))) {
             return LLAM_PREEMPT_METADATA_INVALID;
         }
         unsigned bridge_flags = LLAM_LLPM2_ENTRY_INTERNAL | LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE |

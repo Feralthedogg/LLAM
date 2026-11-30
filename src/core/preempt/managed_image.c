@@ -144,6 +144,12 @@ bool llam_managed_image_import_matches(const llam_managed_image_t *image,
     return symbol_name != NULL && actual == expected;
 }
 
+bool llam_managed_image_read_managed_import(const llam_managed_image_t *image, uintptr_t slot, uintptr_t *target) {
+    if (!llam_managed_image_readonly(image, slot, sizeof(*target))) return false;
+    memcpy(target, (const void *)slot, sizeof(*target));
+    return true;
+}
+
 bool llam_managed_image_same_provider(uintptr_t first, uintptr_t second) {
     Dl_info a, b;
     return first != 0U && second != 0U && dladdr((const void *)first, &a) != 0 &&

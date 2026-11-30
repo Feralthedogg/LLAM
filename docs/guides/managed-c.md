@@ -270,13 +270,14 @@ managed definition in that image. Unknown dynamic function pointers, escaping
 markers and unresolved targets are rejected in `required` mode. Statically
 bounded local target sets are checked before lowering to direct calls.
 
-On ELF and Mach-O, annotate a portable C definition with `LLAM_MANAGED_EXPORT`
-and call its declaration with `LLAM_MANAGED_IMPORT(function_name)(arguments)`.
-Link and seal both images with the managed driver. The caller's verified import
-bridge calls an immutable loader binding to the managed body. The runtime
-checks the exact entry, calling ABI and portable class against its pinned image
-catalog before starting the run. A missing provider or mismatched type returns
-`EXDEV` before dispatch.
+On ELF, Mach-O and Windows x64, annotate a portable C definition with
+`LLAM_MANAGED_EXPORT` and call its declaration with
+`LLAM_MANAGED_IMPORT(function_name)(arguments)`. Seal both images. On Windows,
+link the caller against the provider's import library with eager loading. The
+caller's verified bridge uses the loader's immutable binding to the managed
+body. The runtime checks the exact entry, calling ABI and portable class
+against its pinned image catalog before starting the run. A missing provider
+or mismatched type returns `EXDEV` before dispatch.
 
 | Execution class | Placement and native effects |
 | --- | --- |
