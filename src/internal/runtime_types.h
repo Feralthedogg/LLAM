@@ -1174,6 +1174,11 @@ struct llam_task {
     uint64_t opaque_block_count;
     void *blocking_result;
     int saved_errno;
+#if LLAM_ASAN_FIBERS
+    void *asan_fake_stack;
+#elif LLAM_TSAN_FIBERS
+    void *tsan_fiber;
+#endif
     int blocking_errno;
     /*
      * Wake errors can be published by timer/cancel/blocking helper threads while

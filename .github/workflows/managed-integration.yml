@@ -17,7 +17,7 @@ name: Managed SDK integration
 
 on:
   push:
-    branches: [codex/managed-verifier-ci]
+    branches: [managed-sdk-integration]
   workflow_dispatch:
 
 permissions:
@@ -111,6 +111,20 @@ jobs:
             ctest --test-dir build/managed-integration --output-on-failure --no-tests=error \
               --repeat until-fail:20 -R '^test_managed_linux_compiler_migration$'
           fi
+      - name: Exercise cooperative tasks under ASan and TSan
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_stack_use_after_return=1
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          for sanitizer in address thread; do
+            build="$RUNNER_TEMP/llam-$sanitizer"
+            cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+              -DCMAKE_C_COMPILER="$LLAM_LLVM_BIN/clang" \
+              -DCMAKE_C_FLAGS="-fsanitize=$sanitizer -fno-omit-frame-pointer" \
+              -DLLAM_MANAGED_TOOLING=off -DLLAM_PREEMPT_TOOLING=off
+            cmake --build "$build" --parallel 4 --target test_managed_scheduler_internal
+            "$build/test_managed_scheduler_internal" --sanitizer-fibers
+          done
       - name: Diagnose ARM64 local executor pressure
         if: ${{ !cancelled() && matrix.arch == 'arm64' && steps.qualification.outcome == 'failure' }}
         env:
@@ -166,6 +180,20 @@ jobs:
             demo stress bench server server_lossless server_flood
           ctest --test-dir "$build" --output-on-failure --no-tests=error \
             -R '^test_(managed_(native_verify|sdk|async_compiler(_migration)?)|local_executor_native|portable_child_progress)$'
+      - name: Exercise cooperative tasks under ASan and TSan
+        env:
+          ASAN_OPTIONS: halt_on_error=1:detect_stack_use_after_return=1
+          TSAN_OPTIONS: halt_on_error=1
+        run: |
+          for sanitizer in address thread; do
+            build="$RUNNER_TEMP/llam-$sanitizer"
+            cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
+              -DCMAKE_C_COMPILER=/usr/bin/clang -DCMAKE_OSX_ARCHITECTURES=arm64 \
+              -DCMAKE_C_FLAGS="-fsanitize=$sanitizer -fno-omit-frame-pointer" \
+              -DLLAM_MANAGED_TOOLING=off -DLLAM_PREEMPT_TOOLING=off
+            cmake --build "$build" --parallel 4 --target test_managed_scheduler_internal
+            "$build/test_managed_scheduler_internal" --sanitizer-fibers
+          done
 
   darwin-intel:
     name: Native macOS Intel runtime

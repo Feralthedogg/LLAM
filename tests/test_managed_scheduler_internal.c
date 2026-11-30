@@ -23,6 +23,11 @@
 #include "llam/managed.h"
 
 #include <stdio.h>
+#if LLAM_ASAN_FIBERS
+#include <sanitizer/asan_interface.h>
+#elif LLAM_TSAN_FIBERS
+#include <sanitizer/tsan_interface.h>
+#endif
 
 #define CHECK(condition) do { \
     if (!(condition)) { \
@@ -1402,7 +1407,65 @@ static int native_bookkeeping(void) {
 }
 #endif
 
+#if LLAM_SANITIZER_FIBERS
+static void sanitized_fiber_task(void *opaque) {
+    bool *passed = opaque;
+#if LLAM_ASAN_FIBERS
+    unsigned char bytes[64];
+    memset(bytes, 41, sizeof bytes);
+    void *fake = __asan_get_current_fake_stack();
+    void *begin, *end;
+    if (fake == NULL || __asan_addr_is_in_fake_stack(fake, bytes, &begin, &end) == NULL) return;
+    for (unsigned i = 0U; i < sizeof bytes; ++i) {
+        llam_yield();
+        if (__asan_get_current_fake_stack() != fake || bytes[i] != 41U) return;
+    }
+#elif LLAM_TSAN_FIBERS
+    void *fiber = __tsan_get_current_fiber();
+    if (fiber == NULL || fiber != g_llam_tls_task->tsan_fiber) return;
+    for (unsigned i = 0U; i < 64U; ++i) {
+        llam_yield();
+        if (__tsan_get_current_fiber() != fiber) return;
+    }
+#endif
+    *passed = true;
+}
+
+static int sanitized_fiber_switches(void) {
+    llam_runtime_opts_t options;
+    llam_preempt_opts_t policy;
+    llam_runtime_t *runtime = NULL;
+    llam_task_t *tasks[TASK_COUNT];
+    bool passed[TASK_COUNT] = {0};
+    CHECK(llam_runtime_opts_init(&options, sizeof(options)) == 0);
+    CHECK(llam_preempt_opts_init(&policy, sizeof(policy)) == 0);
+    options.deterministic = 1U;
+    policy.policy = LLAM_PREEMPT_POLICY_COOPERATIVE;
+    CHECK(llam_runtime_create_managed(&options, sizeof(options), &policy, sizeof(policy), &runtime) == 0);
+    for (unsigned i = 0U; i < TASK_COUNT; ++i) {
+        tasks[i] = llam_runtime_spawn_ex(runtime, sanitized_fiber_task, &passed[i], NULL, 0U);
+        CHECK(tasks[i] != NULL);
+    }
+    CHECK(llam_runtime_run_handle(runtime) == 0);
+    for (unsigned i = 0U; i < TASK_COUNT; ++i) CHECK(llam_join(tasks[i]) == 0 && passed[i]);
+    llam_runtime_destroy(runtime);
+#if LLAM_ASAN_FIBERS
+    puts("managed cooperative ASan: fake stacks retained across task switches and released on exit");
+#else
+    puts("managed cooperative TSan: logical fibers retained across task switches and released on exit");
+#endif
+    return 0;
+}
+#endif
+
 int main(int argc, char **argv) {
+    if (argc == 2 && strcmp(argv[1], "--sanitizer-fibers") == 0) {
+#if LLAM_SANITIZER_FIBERS
+        return sanitized_fiber_switches() == 0 ? 0 : 1;
+#else
+        return 77;
+#endif
+    }
     if (argc == 2 && strcmp(argv[1], "--errno-migration") == 0)
         return errno_migration_cases() == 0 ? 0 : 1;
 #if defined(LLAM_ENABLE_TEST_HOOKS)

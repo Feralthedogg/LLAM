@@ -129,9 +129,15 @@ void llam_task_exit_internal(void) {
  *
  * @note Called from the architecture-specific fiber bootstrap path.
  */
+#if LLAM_ASAN_FIBERS
+LLAM_NO_FIBER_SANITIZER
+#endif
 void llam_task_bootstrap(llam_task_t *task) {
     llam_runtime_t *rt;
 
+#if LLAM_ASAN_FIBERS
+    llam_asan_fiber_enter_task(task);
+#endif
     g_llam_tls_task = task;
     /* Fail closed before corrupt cursors or NULL entry become arbitrary crashes. */
     if (LLAM_UNLIKELY(task == NULL ||

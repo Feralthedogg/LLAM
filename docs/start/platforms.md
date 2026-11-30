@@ -77,8 +77,11 @@ See the [managed C guide](../guides/managed-c.md) and
 
 Linux ThreadSanitizer builds reject native asynchronous preparation with
 `ENOTSUP` before user dispatch: TSan may deliver a copied signal context after
-the kernel has already returned. Use a `*_compat` constructor for race
-diagnostics. Ordinary and ASan/UBSan builds retain native asynchronous tests.
+the kernel has already returned. To diagnose managed task code with Clang ASan
+or TSan, build LLAM and the application with the same sanitizer and set
+`LLAM_PREEMPT_POLICY_COOPERATIVE` in `llam_preempt_opts_t`. This policy supports
+compiler-rt's fiber stack and thread tracking on Linux and macOS. Ordinary and
+ASan/UBSan runtime builds retain the native asynchronous contract tests.
 
 ## BSD retirement
 

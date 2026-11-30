@@ -155,6 +155,11 @@ static void llam_task_reset_reused(llam_task_t *task, llam_runtime_t *owner_runt
     task->opaque_block_count = 0U;
     task->blocking_result = NULL;
     task->saved_errno = 0;
+#if LLAM_ASAN_FIBERS
+    task->asan_fake_stack = NULL;
+#elif LLAM_TSAN_FIBERS
+    task->tsan_fiber = NULL;
+#endif
     task->blocking_errno = 0;
     atomic_init(&task->wake_error_code, 0);
     atomic_init(&task->opaque_blocking_depth, 0U);

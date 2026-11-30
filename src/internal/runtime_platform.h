@@ -75,6 +75,36 @@
 #define LLAM_ASYNC_CONTEXT_MIGRATION \
     (LLAM_ASYNC_CONTEXT_SIGNAL || (LLAM_ASYNC_CONTEXT_SHARED && LLAM_PLATFORM_DARWIN))
 
+#ifndef __has_feature
+#define __has_feature(x) 0
+#define LLAM_REMOVE_HAS_FEATURE 1
+#endif
+#if (LLAM_PLATFORM_LINUX || LLAM_PLATFORM_DARWIN) && \
+    (defined(__SANITIZE_ADDRESS__) || __has_feature(address_sanitizer))
+#define LLAM_ASAN_FIBERS 1
+#else
+#define LLAM_ASAN_FIBERS 0
+#endif
+#if (LLAM_PLATFORM_LINUX || LLAM_PLATFORM_DARWIN) && __has_feature(thread_sanitizer)
+#define LLAM_TSAN_FIBERS 1
+#else
+#define LLAM_TSAN_FIBERS 0
+#endif
+#define LLAM_SANITIZER_FIBERS (LLAM_ASAN_FIBERS || LLAM_TSAN_FIBERS)
+#if LLAM_SANITIZER_FIBERS
+#if defined(__clang__)
+#define LLAM_NO_FIBER_SANITIZER __attribute__((disable_sanitizer_instrumentation))
+#else
+#define LLAM_NO_FIBER_SANITIZER __attribute__((no_sanitize_address))
+#endif
+#else
+#define LLAM_NO_FIBER_SANITIZER
+#endif
+#if defined(LLAM_REMOVE_HAS_FEATURE)
+#undef __has_feature
+#undef LLAM_REMOVE_HAS_FEATURE
+#endif
+
 // Native Windows builds must opt into the staged backend explicitly so accidental
 // partial toolchain builds fail with a clear diagnostic.
 #if LLAM_RUNTIME_BACKEND_WINDOWS && !defined(LLAM_ENABLE_WINDOWS_BACKEND)

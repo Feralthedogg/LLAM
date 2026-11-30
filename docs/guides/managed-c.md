@@ -126,6 +126,11 @@ code outside managed extents. The final check rejects any overlap of managed
 witnesses. Sanitizer runtimes, section rewriting and unrestricted folding
 require additional profiles.
 
+For managed cooperative tasks, Clang ASan and TSan can track the fiber context
+on Linux and macOS when both the application and LLAM are instrumented with
+the same sanitizer. Use the native Clang frontend and create the runtime with
+`LLAM_PREEMPT_POLICY_COOPERATIVE`. See [Platform support](../start/platforms.md).
+
 For separate linking pipelines, `llam-managed-verify --seal-and-verify IMAGE`
 combines sealing, macOS ad hoc signing and verification. The native verifier
 uses LLVM's in-process decoder and the runtime's LLPM parser. It checks the

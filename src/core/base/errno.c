@@ -28,6 +28,11 @@
  */
 
 #include "runtime_internal.h"
+#if LLAM_ASAN_FIBERS
+#include <sanitizer/common_interface_defs.h>
+#elif LLAM_TSAN_FIBERS
+#include <sanitizer/tsan_interface.h>
+#endif
 #if LLAM_PLATFORM_WINDOWS && LLAM_ARCH_X86_64 && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
 #include "windows_async_lifetime.h"
 #endif
@@ -87,6 +92,94 @@ void llam_task_restore_errno(const llam_task_t *task) {
 #endif
 }
 
+#if LLAM_SANITIZER_FIBERS
+bool llam_sanitizer_fiber_task(const llam_task_t *task) {
+    const llam_runtime_t *runtime = task->owner_runtime;
+    return runtime != NULL && runtime->managed_catalog != NULL &&
+        llam_managed_catalog_policy(runtime) == LLAM_PREEMPT_POLICY_COOPERATIVE;
+}
+#endif
+
+#if LLAM_ASAN_FIBERS
+typedef enum llam_asan_switch_source {
+    LLAM_ASAN_SWITCH_IDLE,
+    LLAM_ASAN_SWITCH_FROM_SCHEDULER,
+    LLAM_ASAN_SWITCH_FROM_TASK
+} llam_asan_switch_source_t;
+
+typedef struct llam_asan_native_stack {
+    const void *bottom;
+    size_t size;
+    void *fake_stack;
+    llam_asan_switch_source_t switch_source;
+} llam_asan_native_stack_t;
+
+static _Thread_local llam_asan_native_stack_t g_asan_stack;
+
+/* Resolve native TLS in this new frame because G can arrive on a different M. */
+__attribute__((noinline)) LLAM_NO_FIBER_SANITIZER void llam_asan_fiber_enter_task(llam_task_t *task) {
+    switch (g_asan_stack.switch_source) {
+        case LLAM_ASAN_SWITCH_IDLE:
+            return;
+        case LLAM_ASAN_SWITCH_FROM_SCHEDULER:
+            __sanitizer_finish_switch_fiber(task->asan_fake_stack, &g_asan_stack.bottom, &g_asan_stack.size);
+            break;
+        case LLAM_ASAN_SWITCH_FROM_TASK:
+            __sanitizer_finish_switch_fiber(task->asan_fake_stack, NULL, NULL);
+            break;
+    }
+    g_asan_stack.switch_source = LLAM_ASAN_SWITCH_IDLE;
+}
+
+static LLAM_NO_FIBER_SANITIZER void llam_sanitizer_fiber_switch(llam_ctx_t *from, const llam_ctx_t *to,
+                                                               llam_task_t *current, llam_task_t *next) {
+    void **save = &g_asan_stack.fake_stack;
+    if (current != NULL) {
+        save = &current->asan_fake_stack;
+        if (atomic_load_explicit(&current->state, memory_order_relaxed) == LLAM_TASK_STATE_DEAD) {
+            current->asan_fake_stack = NULL;
+            save = NULL; /* Compiler-rt destroys a finished G's fake stack. */
+        }
+    }
+    const void *bottom = next == NULL ? g_asan_stack.bottom : next->stack_base;
+    size_t size = next == NULL ? g_asan_stack.size : next->stack_size;
+    g_asan_stack.switch_source = current == NULL ? LLAM_ASAN_SWITCH_FROM_SCHEDULER : LLAM_ASAN_SWITCH_FROM_TASK;
+    __sanitizer_start_switch_fiber(save, bottom, size);
+    llam_ctx_switch(from, to);
+    if (current != NULL) {
+        llam_asan_fiber_enter_task(current);
+    } else {
+        __sanitizer_finish_switch_fiber(g_asan_stack.fake_stack, NULL, NULL);
+        g_asan_stack.switch_source = LLAM_ASAN_SWITCH_IDLE;
+    }
+}
+#elif LLAM_TSAN_FIBERS
+static _Thread_local void *g_tsan_scheduler_fiber;
+
+static LLAM_NO_FIBER_SANITIZER void llam_sanitizer_fiber_switch(llam_ctx_t *from, const llam_ctx_t *to,
+                                                               llam_task_t *current, llam_task_t *next) {
+    if (current == NULL) g_tsan_scheduler_fiber = __tsan_get_current_fiber();
+    if (next != NULL && next->tsan_fiber == NULL) next->tsan_fiber = __tsan_create_fiber(0U);
+    void *fiber = next != NULL ? next->tsan_fiber : g_tsan_scheduler_fiber;
+    /* Control transfers on the same native thread. The switch orders the
+     * outgoing context's stores before the incoming context accesses them. */
+    __tsan_switch_to_fiber(fiber, 0U);
+    llam_ctx_switch(from, to);
+}
+
+void llam_tsan_fiber_reclaim(llam_task_t *task) {
+    if (task->tsan_fiber == NULL) return;
+    __tsan_destroy_fiber(task->tsan_fiber);
+    task->tsan_fiber = NULL;
+}
+#endif
+
+#if LLAM_SANITIZER_FIBERS
+void llam_sanitizer_fiber_switch_tasks(llam_task_t *from, llam_task_t *to) {
+    llam_sanitizer_fiber_switch(&from->ctx, &to->ctx, from, to);
+}
+#endif
+
 /**
  * @brief Switch from a running task back to its scheduler context.
  *
@@ -99,6 +192,10 @@ void llam_switch_task_to_scheduler(llam_task_t *task, llam_ctx_t *scheduler_ctx)
     }
 
     llam_task_save_errno(task);
+#if LLAM_SANITIZER_FIBERS
+    if (llam_sanitizer_fiber_task(task)) llam_sanitizer_fiber_switch(&task->ctx, scheduler_ctx, task, NULL);
+    else
+#endif
     llam_ctx_switch(&task->ctx, scheduler_ctx);
     llam_task_restore_errno(task);
 }
@@ -125,6 +222,14 @@ void llam_switch_scheduler_to_task(llam_ctx_t *scheduler_ctx, llam_task_t *task)
     llam_windows_async_lifetime_test_scheduler_error(task, true);
 #endif
     scheduler_errno = llam_thread_errno_load();
+#if LLAM_SANITIZER_FIBERS
+    if (llam_sanitizer_fiber_task(task)) {
+        llam_task_restore_errno(task);
+        llam_sanitizer_fiber_switch(scheduler_ctx, &task->ctx, NULL, task);
+        llam_thread_errno_store(scheduler_errno);
+        return;
+    }
+#endif
 #if LLAM_PLATFORM_WINDOWS && LLAM_ARCH_X86_64 && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
     windows_async_enabled =
         atomic_load_explicit(&task->owner_runtime->async_preempt_enabled,
@@ -200,6 +305,10 @@ void llam_switch_task_to_task(llam_task_t *from, llam_task_t *to) {
 
     llam_task_save_errno(from);
     llam_task_restore_errno(to);
+#if LLAM_SANITIZER_FIBERS
+    if (llam_sanitizer_fiber_task(from)) llam_sanitizer_fiber_switch_tasks(from, to);
+    else
+#endif
     llam_ctx_switch(&from->ctx, &to->ctx);
     llam_task_restore_errno(from);
 }

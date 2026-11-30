@@ -132,6 +132,15 @@ void llam_task_restore_errno(const llam_task_t *task);
 void llam_switch_task_to_scheduler(llam_task_t *task, llam_ctx_t *scheduler_ctx);
 void llam_switch_scheduler_to_task(llam_ctx_t *scheduler_ctx, llam_task_t *task);
 void llam_switch_task_to_task(llam_task_t *from, llam_task_t *to);
+#if LLAM_SANITIZER_FIBERS
+bool llam_sanitizer_fiber_task(const llam_task_t *task);
+void llam_sanitizer_fiber_switch_tasks(llam_task_t *from, llam_task_t *to);
+#endif
+#if LLAM_ASAN_FIBERS
+void llam_asan_fiber_enter_task(llam_task_t *task);
+#elif LLAM_TSAN_FIBERS
+void llam_tsan_fiber_reclaim(llam_task_t *task);
+#endif
 
 #ifndef LLAM_NO_SANITIZE_THREAD
 #ifndef __has_feature
@@ -189,6 +198,10 @@ static inline void llam_switch_task_to_task_hot(llam_task_t *from, llam_task_t *
                                                 int saved_errno) {
     from->saved_errno = saved_errno;
     llam_thread_errno_store(to->saved_errno);
+#if LLAM_SANITIZER_FIBERS
+    if (llam_sanitizer_fiber_task(from)) llam_sanitizer_fiber_switch_tasks(from, to);
+    else
+#endif
     llam_ctx_switch(&from->ctx, &to->ctx);
     llam_thread_errno_store(from->saved_errno);
 }
