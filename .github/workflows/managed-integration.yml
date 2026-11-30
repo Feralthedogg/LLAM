@@ -107,6 +107,10 @@ jobs:
         run: |
           ctest --test-dir build/managed-integration --output-on-failure --timeout 90 \
             --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler(_migration)?|linux_compiler(_migration)?)|preempt_metadata_v2|local_executor_native|portable_child_progress|async_context_linux_arm64)$'
+          if [ "${{ matrix.arch }}" = "x86_64" ]; then
+            ctest --test-dir build/managed-integration --output-on-failure --no-tests=error \
+              --repeat until-fail:20 -R '^test_managed_linux_compiler_migration$'
+          fi
       - name: Diagnose ARM64 local executor pressure
         if: ${{ !cancelled() && matrix.arch == 'arm64' && steps.qualification.outcome == 'failure' }}
         env:
