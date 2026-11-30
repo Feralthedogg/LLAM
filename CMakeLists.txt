@@ -1101,6 +1101,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
     target_compile_definitions(test_managed_windows_compiler PRIVATE
         LLAM_ENABLE_WINDOWS_BACKEND=1 _WIN32_WINNT=0x0A00 LLAM_USE_SHARED=1)
     target_link_libraries(test_managed_windows_compiler PRIVATE llam_runtime_shared)
+    add_executable(test_managed_windows_peer_compiler tests/test_managed_windows_compiler.c)
+    target_include_directories(test_managed_windows_peer_compiler PRIVATE
+        ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/src/internal)
+    target_compile_definitions(test_managed_windows_peer_compiler PRIVATE LLAM_ENABLE_TEST_HOOKS=1
+        LLAM_ENABLE_WINDOWS_BACKEND=1 LLAM_EXPERIMENTAL_ASYNC_PREEMPT=1 _WIN32_WINNT=0x0A00)
+    target_link_libraries(test_managed_windows_peer_compiler PRIVATE llam_runtime_testhooks)
 endif()
 if(LLAM_DARWIN_ASYNC_MECHANISM OR LLAM_LINUX_ARM64_ASYNC_MECHANISM)
     target_sources(test_managed_async_registered PRIVATE tests/fixtures/async_darwin_leaf.S)

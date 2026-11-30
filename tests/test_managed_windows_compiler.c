@@ -26,6 +26,11 @@
 #include <stdio.h>
 #include <string.h>
 
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+#include "runtime_internal.h"
+#include "windows_async_lifetime.h"
+#endif
+
 #define CHECK(condition) do { if (!(condition)) { \
     fprintf(stderr, "Windows managed compiler:%d: %s errno=%d Win32=%lu\n", \
         __LINE__, #condition, errno, (unsigned long)GetLastError()); goto done; \
@@ -103,12 +108,15 @@ int main(int argc, char **argv) {
     HMODULE module = NULL, original_module = NULL;
     HANDLE completed = NULL, deadline = NULL, monitor = NULL;
     quantum_probe_t probe = {.result = -1};
-    bool affine = false, automatic = false;
+    bool affine = false, automatic = false, migration = false;
     const char *path = NULL;
     int result = 1;
     for (int i = 1; i < argc; ++i) {
         if (strcmp(argv[i], "--affine") == 0) affine = true;
         else if (strcmp(argv[i], "--auto") == 0) automatic = true;
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+        else if (strcmp(argv[i], "--migration") == 0) migration = true;
+#endif
         else path = argv[i];
     }
     if (path == NULL) return 2;
@@ -125,12 +133,13 @@ int main(int argc, char **argv) {
     CHECK(llam_runtime_opts_init(&options, sizeof(options)) == 0);
     CHECK(llam_preempt_opts_init(&preemption, sizeof(preemption)) == 0);
     CHECK(llam_spawn_opts_init(&spawn, sizeof(spawn)) == 0);
-    options.deterministic = 1U;
-    options.preempt_mode = LLAM_PREEMPT_AUTO;
+    options.deterministic = migration ? 0U : 1U;
+    if (migration) options.worker_count = 2U;
+    options.preempt_mode = migration ? LLAM_PREEMPT_STRICT : LLAM_PREEMPT_AUTO;
     options.preempt_quantum_ns = UINT64_C(1000000);
     preemption.policy = automatic ? LLAM_PREEMPT_POLICY_ASYNC_AUTO : LLAM_PREEMPT_POLICY_ASYNC_REQUIRED;
     preemption.native_affine_capacity = 2U;
-    if (affine || automatic) {
+    if (affine || automatic || migration) {
         CHECK(llam_runtime_create_managed(&options, sizeof(options), &preemption, sizeof(preemption), &runtime) == 0);
     } else {
         CHECK(llam_runtime_create(&options, sizeof(options), &runtime) == 0);
@@ -138,7 +147,10 @@ int main(int argc, char **argv) {
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0);
     CHECK(info.registered_modules != 0U && info.registered_entries >= 3U &&
           info.conservative_task_charge_bytes != 0U && info.maximum_charged_tasks != 0U &&
-          info.portable_processors == 1U);
+          info.portable_processors == (migration ? 2U : 1U));
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+    if (migration) llam_windows_async_test_require_peer_restore(runtime);
+#endif
     CHECK(FreeLibrary(module));
     module = NULL;
     CHECK(fixture_mapped(original_module, original_module));
@@ -161,7 +173,9 @@ int main(int argc, char **argv) {
     CHECK(probe.result == 0 &&
           (probe.snapshot.flags & (LLAM_PREEMPT_INFO_F_RUNNING | LLAM_PREEMPT_INFO_F_COMMITTED)) ==
               (LLAM_PREEMPT_INFO_F_RUNNING | LLAM_PREEMPT_INFO_F_COMMITTED));
-    for (unsigned i = 0U; i < 3U; ++i) CHECK(probe.snapshot.effective_quantum_ns[i] == UINT64_C(5000000));
+    if (!migration) {
+        for (unsigned i = 0U; i < 3U; ++i) CHECK(probe.snapshot.effective_quantum_ns[i] == UINT64_C(5000000));
+    }
     /* Exactly one portable P, no cooperative calls in either compiled body:
      * observing both started and unfinished requires interruption of both CPU
      * tasks. The isolated compatibility P cannot execute these managed Gs. */
@@ -185,6 +199,13 @@ int main(int argc, char **argv) {
     }
     CHECK(llam_runtime_collect_stats_ex_handle(runtime, &stats, sizeof(stats)) == 0 &&
           stats.ctx_switches >= 5U && stats.yields == 0U && stats.parks == 0U);
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+    if (migration) {
+        llam_windows_async_stats_t native;
+        CHECK(llam_windows_async_lifetime_stats(runtime, &native) && native.peer_restores > 0U &&
+              native.captures == native.restores && native.binding_ops == 0U && native.execution_debt == 0U);
+    }
+#endif
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0 &&
           info.requested_policy == preemption.policy && info.effective_policy == preemption.policy &&
           info.reason == LLAM_PREEMPT_REASON_NONE && info.capsule_charge_bytes == 0U &&
@@ -195,8 +216,9 @@ int main(int argc, char **argv) {
     llam_runtime_destroy(runtime);
     runtime = NULL;
     CHECK(!fixture_mapped(original_module, original_module));
-    puts("Windows ordinary C: shared SDK, sealed LLPM2 automatic admission, independent module pin, "
-         "two busy bodies interrupted, exact calls/arrays/atomics, capsule and loader drain passed");
+    puts(migration ? "Windows ordinary C: peer restoration, exact results and complete native drain passed"
+        : "Windows ordinary C: shared SDK, sealed LLPM2 automatic admission, independent module pin, "
+          "two busy bodies interrupted, exact calls/arrays/atomics, capsule and loader drain passed");
     result = 0;
 done:
     atomic_store_explicit(&probe.cancel, 1U, memory_order_release);
