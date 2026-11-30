@@ -203,7 +203,8 @@ int llam_darwin_async_redirect(llam_darwin_async_transaction_t *tx,
     return 0;
 }
 
-uint64_t llam_darwin_async_migration_profile(const llam_darwin_async_machine_t *machine) {
+static uint64_t llam_darwin_async_migration_profile(const void *context) {
+    const llam_darwin_async_machine_t *machine = context;
     return ((uint64_t)machine->general.__pad << 32U) |
         (machine->general.__cpsr & ~LLAM_DARWIN_ASYNC_NZCV_MASK);
 }
@@ -378,6 +379,7 @@ const llam_async_native_ops_t g_llam_darwin_async_ops = {
     .read = llam_darwin_runtime_read,
     .redirect = llam_darwin_runtime_redirect,
     .restore = llam_darwin_runtime_restore,
+    .migration_profile = llam_darwin_async_migration_profile,
     .restore_peer = llam_darwin_runtime_restore_peer,
     .resume = llam_darwin_runtime_resume,
     .pc = llam_darwin_runtime_pc,

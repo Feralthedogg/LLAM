@@ -50,7 +50,6 @@ int llam_darwin_async_redirect(llam_darwin_async_transaction_t *tx,
                                 uintptr_t stack_low, uintptr_t stack_high);
 int llam_darwin_async_write(llam_darwin_async_transaction_t *tx,
                              const llam_darwin_async_machine_t *captured);
-uint64_t llam_darwin_async_migration_profile(const llam_darwin_async_machine_t *machine);
 void llam_darwin_async_resume(llam_darwin_async_transaction_t *tx);
 uintptr_t llam_darwin_async_pc(const llam_darwin_async_machine_t *machine);
 uintptr_t llam_darwin_async_sp(const llam_darwin_async_machine_t *machine);

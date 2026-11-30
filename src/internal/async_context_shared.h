@@ -39,6 +39,8 @@ typedef struct llam_async_native_ops {
     bool signal_mailbox; /* Separate signal frontend, never suspend emulation. */
     /* Read-only return witness: no restorable snapshot or ISA admission. */
     int (*observe_sp)(void *binding, uintptr_t *sp);
+    /* Must use only the immutable snapshot payload and do no native I/O. */
+    uint64_t (*migration_profile)(const void *context);
     int (*restore_peer)(void *binding, const void *context);
 } llam_async_native_ops_t;
 

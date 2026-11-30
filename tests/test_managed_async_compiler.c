@@ -392,7 +392,7 @@ int main(int argc, char **argv) {
           info.effective_policy == LLAM_PREEMPT_POLICY_ASYNC_REQUIRED &&
           info.reason == LLAM_PREEMPT_REASON_NONE && info.capsule_charge_bytes == 0U);
     puts(migration
-        ? "managed compiler async: ARM64 peer restoration, exact results and complete native drain passed"
+        ? "managed compiler async: peer restoration, exact results and complete native drain passed"
         : affine
         ? "managed compiler async affine: automatic admission, native TLS, borrowed P, peer progress and post-join drain passed"
         : "managed compiler async: automatic image admission, ordinary C calls/arrays/atomics, overlapping same-M captures, exact results and complete native drain passed");

@@ -36,8 +36,6 @@
 #if LLAM_ASYNC_CONTEXT_SHARED
 #if LLAM_ASYNC_CONTEXT_SIGNAL
 #include "async_context_signal.h"
-#elif LLAM_ASYNC_CONTEXT_MIGRATION
-#include "async_context_darwin.h"
 #endif
 #define LLAM_ASYNC_SHARED_BUDGET (UINT64_C(64) * 1024U * 1024U)
 
@@ -1330,8 +1328,8 @@ static bool llam_shared_migration_ready(const llam_task_t *task, const llam_shar
 #if LLAM_ASYNC_CONTEXT_SIGNAL
     return llam_linux_arm64_async_migration_compatible(ready->native, target->probe_context);
 #else
-    return target->ops->restore_peer != NULL &&
-        llam_darwin_async_migration_profile(ready->native) == target->migration_profile &&
+    return target->ops->restore_peer != NULL && target->ops->migration_profile != NULL &&
+        target->ops->migration_profile(ready->native) == target->migration_profile &&
         memcmp(&capsule->signal_mask, &target->scheduler_mask, sizeof(sigset_t)) == 0;
 #endif
 }
@@ -2054,7 +2052,8 @@ static void llam_shared_probe_binding(llam_shared_control_t *control) {
     }
 #if LLAM_ASYNC_CONTEXT_MIGRATION
     else {
-        control->migration_profile = llam_darwin_async_migration_profile(control->probe_context);
+        if (control->ops->migration_profile != NULL)
+            control->migration_profile = control->ops->migration_profile(control->probe_context);
     }
 #endif
     atomic_store_explicit(&control->probe_phase, result == 0 ? 2U : 3U, memory_order_release);

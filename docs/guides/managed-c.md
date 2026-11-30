@@ -271,7 +271,7 @@ catalog before starting the run. A missing provider or mismatched type returns
 
 | Execution class | Placement and native effects |
 | --- | --- |
-| `PORTABLE` | Shared managed workers. Linux and macOS ARM64 may restore an unpinned snapshot on an idle peer with compatible signal and CPU state. Each restore acquires a fresh P lease. |
+| `PORTABLE` | Shared managed workers. Linux ARM64 and macOS may restore an unpinned snapshot on an idle peer with compatible signal and CPU state. Each restore acquires a fresh P lease. |
 | `NATIVE_AFFINE` | A dedicated OS thread preserves native TLS and thread identity through native thread exit. |
 | `LEGACY` | Compatibility execution; rejected by `ASYNC_REQUIRED`. |
 

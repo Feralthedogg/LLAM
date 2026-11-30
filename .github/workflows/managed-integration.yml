@@ -190,6 +190,7 @@ jobs:
           image="$RUNNER_TEMP/managed-intel.dylib"
           codesign --force --sign - "$image"
           build/darwin-intel/test_managed_async_compiler "$image" --default
+          build/darwin-intel/test_managed_async_compiler "$image" --migration
 
   windows-native:
     name: Native Windows x64 runtime
