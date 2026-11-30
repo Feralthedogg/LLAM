@@ -299,15 +299,15 @@ static void llam_windows_async_controller_exclude(llam_windows_async_control_t *
 }
 
 #if defined(LLAM_ENABLE_TEST_HOOKS)
-static atomic_uint g_windows_async_failure_kind = ATOMIC_VAR_INIT(0U);
-static atomic_uint g_windows_async_failure_index = ATOMIC_VAR_INIT(UINT_MAX);
-static _Atomic(llam_runtime_t *) g_windows_async_tail_runtime = ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_tail_observed = ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_tail_release = ATOMIC_VAR_INIT(NULL);
-static _Atomic(llam_runtime_t *) g_windows_async_start_runtime = ATOMIC_VAR_INIT(NULL);
-static atomic_uint g_windows_async_start_id = ATOMIC_VAR_INIT(UINT_MAX);
-static _Atomic(atomic_uint *) g_windows_async_start_observed = ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_start_release = ATOMIC_VAR_INIT(NULL);
+static atomic_uint g_windows_async_failure_kind;
+static atomic_uint g_windows_async_failure_index = UINT_MAX;
+static _Atomic(llam_runtime_t *) g_windows_async_tail_runtime;
+static _Atomic(atomic_uint *) g_windows_async_tail_observed;
+static _Atomic(atomic_uint *) g_windows_async_tail_release;
+static _Atomic(llam_runtime_t *) g_windows_async_start_runtime;
+static atomic_uint g_windows_async_start_id = UINT_MAX;
+static _Atomic(atomic_uint *) g_windows_async_start_observed;
+static _Atomic(atomic_uint *) g_windows_async_start_release;
 
 void llam_windows_async_lifetime_test_start_gate(llam_runtime_t *rt, unsigned id,
                                                  atomic_uint *observed, atomic_uint *release) {
@@ -478,19 +478,16 @@ void llam_windows_async_lifetime_test_note_task(llam_runtime_t *runtime,
                                    bank_generation);
 }
 
-static _Atomic(llam_task_t *) g_windows_async_ready_gate_task = ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_ready_gate_observed = ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_ready_gate_release = ATOMIC_VAR_INIT(NULL);
-static _Atomic(llam_task_t *) g_windows_async_phase_gate_task = ATOMIC_VAR_INIT(NULL);
-static atomic_uint g_windows_async_phase_gate_point = ATOMIC_VAR_INIT(0U);
-static _Atomic(atomic_uint *) g_windows_async_phase_gate_observed = ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_phase_gate_release = ATOMIC_VAR_INIT(NULL);
-static _Atomic(llam_runtime_t *) g_windows_async_enable_gate_runtime =
-    ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_enable_gate_observed =
-    ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_enable_gate_release =
-    ATOMIC_VAR_INIT(NULL);
+static _Atomic(llam_task_t *) g_windows_async_ready_gate_task;
+static _Atomic(atomic_uint *) g_windows_async_ready_gate_observed;
+static _Atomic(atomic_uint *) g_windows_async_ready_gate_release;
+static _Atomic(llam_task_t *) g_windows_async_phase_gate_task;
+static atomic_uint g_windows_async_phase_gate_point;
+static _Atomic(atomic_uint *) g_windows_async_phase_gate_observed;
+static _Atomic(atomic_uint *) g_windows_async_phase_gate_release;
+static _Atomic(llam_runtime_t *) g_windows_async_enable_gate_runtime;
+static _Atomic(atomic_uint *) g_windows_async_enable_gate_observed;
+static _Atomic(atomic_uint *) g_windows_async_enable_gate_release;
 
 void llam_windows_async_lifetime_test_enable_gate(llam_runtime_t *runtime,
                                                  atomic_uint *observed,

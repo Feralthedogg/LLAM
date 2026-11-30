@@ -73,13 +73,17 @@ static void llam_spawn_attach_completion(llam_task_t *task, const llam_spawn_own
 static bool llam_spawn_peer_idle(llam_shard_t *shard) {
     if (!llam_shard_accepts_new_work(shard)) return false;
 
+    llam_processor_owner_record_t owner;
+    pthread_mutex_lock(&shard->opaque_lock);
     pthread_mutex_lock(&shard->lock);
     llam_processor_t *processor = &shard->processor;
     bool idle = !shard->opaque_redirect_active &&
                 processor->inject_q.depth == 0U && processor->hot_q.depth == 0U &&
                 llam_norm_queue_depth(shard) == 0U &&
-                llam_worker_load_active_g(processor->owner_record.owner_m) == NULL;
+                llam_processor_owner_snapshot_pair_locked(processor, &owner) &&
+                llam_worker_load_active_g(owner.owner_m) == NULL;
     pthread_mutex_unlock(&shard->lock);
+    pthread_mutex_unlock(&shard->opaque_lock);
     return idle;
 }
 

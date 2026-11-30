@@ -29,7 +29,7 @@ static void llam_windows_test_complete_sink(atomic_uint *flag) {
     }
     /* Result fields and the freed OVERLAPPED op precede this test-only ACK. */
     atomic_store_explicit(flag, 1U, memory_order_release);
-    WakeByAddressSingle(flag);
+    WakeByAddressSingle((void *)flag);
 }
 #endif
 
