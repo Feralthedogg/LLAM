@@ -29,8 +29,9 @@ native C callbacks that need the former boundary/safepoint contract. The
 caller-sized singleton form is `llam_runtime_init_compat_ex()`. These explicit
 compatibility runtimes retain the `AUTO`/`STRICT` cooperative request policies.
 
-Standard release archives provide the runtime SDK. They do not bundle this managed
-producer or LLVM.
+Release workflows package the managed producer and native verifier alongside
+the runtime SDK on qualified targets. Install the matching LLVM tools
+separately.
 
 The managed compiler emits LLPM2 records after instruction selection and
 validates the final linked image. The runtime discovers these records, checks
@@ -139,9 +140,11 @@ and decoded continuations. The final verifier checks resolved calls and
 loader-bound guards and grants the image seal. The installed managed driver
 checks generated objects and the linked image automatically.
 
-The Linux x86_64, Linux AArch64, and macOS ARM64 release jobs build and
-qualify the managed producer before including it in the SDK. Local POSIX release packaging reads
-`build-managed/llam_managed_pass.so` or the explicit `LLAM_MANAGED_PLUGIN_PATH`.
+The Linux x86_64, Linux AArch64, and macOS release jobs build and qualify the
+managed producer before adding it to the SDK. The Intel macOS job builds a native
+LLVM 23.1.2 toolchain from the pinned upstream sources. Local POSIX release
+packaging reads `build-managed/llam_managed_pass.so` or the explicit
+`LLAM_MANAGED_PLUGIN_PATH`.
 The Windows release pairs the Visual Studio runtime with the producer and
 verifier built against MSYS2 UCRT64 LLVM 23.1. Put that matching toolchain on
 `PATH` for the DLL dependencies. The integration workflow exercises sealed PE
@@ -271,7 +274,7 @@ catalog before starting the run. A missing provider or mismatched type returns
 
 | Execution class | Placement and native effects |
 | --- | --- |
-| `PORTABLE` | Shared managed workers. Linux and macOS may restore an unpinned snapshot on an idle peer with compatible signal and CPU state. Each restore acquires a fresh P lease. |
+| `PORTABLE` | Shared managed workers. Linux, macOS and Windows may restore an unpinned snapshot on an idle peer with compatible native state. Each restore acquires a fresh P lease. |
 | `NATIVE_AFFINE` | A dedicated OS thread preserves native TLS and thread identity through native thread exit. |
 | `LEGACY` | Compatibility execution; rejected by `ASYNC_REQUIRED`. |
 
