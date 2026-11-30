@@ -240,9 +240,10 @@ static const llam_llpm2_entry_t &verifyDirectCall(const llam_llpm2_entry_t &entr
                               managed ? callee.code_begin : callee.native_entry;
     require(inst.target && inst.target == expected, "final call target changed after certification");
     if (managed) {
-        require(callee.execution_class || ((call.flags & LLAM_LLPM2_CALL_NATIVE_THUNK) && &callee == &entry),
+        const bool imported = callee.flags & LLAM_LLPM2_ENTRY_MANAGED_IMPORT;
+        require(imported || callee.execution_class || ((call.flags & LLAM_LLPM2_CALL_NATIVE_THUNK) && &callee == &entry),
                 "managed call target has the wrong class");
-        require(entry.execution_class != LLAM_LLPM2_PORTABLE || callee.execution_class == LLAM_LLPM2_PORTABLE,
+        require(imported || entry.execution_class != LLAM_LLPM2_PORTABLE || callee.execution_class == LLAM_LLPM2_PORTABLE,
                 "portable caller reaches native-affine callee");
     } else {
         require(!callee.execution_class && (callee.effects & (1U << call.effect)) &&

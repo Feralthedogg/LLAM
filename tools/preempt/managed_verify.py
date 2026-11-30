@@ -516,7 +516,7 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
             values = unpack(image.data, cursor + off + 32, "IIQIIIIIIQQQ")
             cls, effects, isa, frame, fr, nrange, fc, ncall, eflags, type_id, bindings_raw, native_end_raw = values
             require(cls <= 2 and effects & ~63 == 0 and isa & ~(19 if arch == 2 else 3) == 0 and frame == 1 and
-                    eflags & ~31 == 0 and type_id != 0, "LLPM entry contract")
+                    eflags & ~63 == 0 and type_id != 0, "LLPM entry contract")
             bindings = address(off + 80) if flags & 32 else 0
             require(bool(flags & 32) or bindings_raw == 0, "undeclared guard bindings")
             native_end = address(off + 88) if native_end_raw else 0
@@ -540,9 +540,13 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
             require(not cls or eflags & 1 or native_end, "managed native entry has no thunk extent")
             boundary = bool(eflags & 8)
             runtime_bridge = bool(eflags & 16)
+            managed_import = bool(eflags & 32)
             require(not boundary or (cls == 0 and eflags & 1 and bindings and not native_end and native == begin),
                     "guarded foreign boundary shape is invalid")
-            require(not runtime_bridge or (cls == 0 and eflags == 17 and effects in (2, 16) and not bindings and
+            require(not managed_import or (runtime_bridge and abi != 3 and effects == 1),
+                    "managed import bridge shape is invalid")
+            require(not runtime_bridge or (cls == 0 and eflags == (49 if managed_import else 17) and
+                                           (managed_import or effects in (2, 16)) and not bindings and
                                            not native_end and native == begin and nrange == 0 and ncall == 1),
                     "runtime bridge shape is invalid")
             require(cls != 1 or not effects & 16, "portable entry has native-affine effects")
@@ -587,8 +591,10 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
                         previous_site < site < continuation <= high and low <= site and
                         effects & (1 << effect), "unqualified call/effect")
                 if runtime_call:
-                    require(runtime_bridge and cflags == 65 and effect == runtime_contract_effect(contract_id) and call_type == type_id and
-                            call_type == runtime_contract_type(contract_id, arch, abi),
+                    operation = ((effect == 0 and contract_id == 0) if managed_import else
+                                 (effect == runtime_contract_effect(contract_id) and
+                                  call_type == runtime_contract_type(contract_id, arch, abi)))
+                    require(runtime_bridge and cflags == 65 and call_type == type_id and operation,
                             "runtime bridge call/ABI contract mismatch")
                     image.immutable_data(target, 8)
                 elif guard:
@@ -625,7 +631,7 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
 ARM_SAFE = re.compile(
     r"^(add|adds|sub|subs|adc|adcs|sbc|sbcs|and|ands|orr|orn|eor|eon|bic|bics|"
     r"lsl|lsr|asr|ror|lslv|lsrv|asrv|rorv|ubfiz|ubfx|sbfiz|sbfx|bfi|bfxil|extr|"
-    r"sxtb|sxth|sxtw|uxtb|uxth|uxtw|madd|msub|mul|mneg|smull|umull|smulh|umulh|"
+    r"sxtb|sxth|sxtw|uxtb|uxth|uxtw|madd|msub|mul|mneg|smull2?|umull2?|smulh|umulh|"
     r"smaddl|umaddl|smsubl|umsubl|udiv|sdiv|mov|movz|movn|movk|mvn|neg|negs|"
     r"csel|csinc|csinv|csneg|cset|csetm|cinc|cinv|cneg|ccmp|ccmn|clz|cls|rbit|rev|rev16|rev32|"
     r"ldr|ldrb|ldrh|ldrsb|ldrsh|ldrsw|ldur|ldurb|ldurh|ldursb|ldursh|ldursw|"
@@ -636,8 +642,8 @@ ARM_SAFE = re.compile(
     r"fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnmadd|fnmsub|"
     r"dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|"
     r"xtn2?|sqxtn2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|"
-    r"cmeq|cmgt|cmlt|cmhi|shl|ushl|sshl|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
-    r"sqadd|sqsub|uqadd|uqsub|bsl|bit|bif|umaxv|uminv|fcmeq|fcmgt|fcmge)$")
+    r"cmeq|cmgt|cmge|cmlt|cmle|cmhi|shl|ushl|sshl|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
+    r"sqadd|sqsub|uqadd|uqsub|bsl|bit|bif|umaxv|uminv|fcmeq|fcmgt|fcmge|fcmlt|fcmle|fccmp|fccmpe)$")
 X86_SAFE = re.compile(
     r"^((mov|lea|add|adc|sub|sbb|and|or|xor|cmp|test|inc|dec|neg|not|shl|shr|shld|shrd|sar|rol|ror|"
     r"imul|mul|idiv|div|xchg|xadd|cmpxchg)[bwlq]?|movabsq|mov[sz](bw|bl|bq|wl|wq|lq)|"
@@ -1118,9 +1124,10 @@ def verify_calls(entry: Entry, native: dict[int, Entry], decoded: dict) -> None:
                 ((target.body or target.begin) if call.effect == 0 else target.native),
                 "final call target changed after certification")
         if call.effect == 0:
-            require(target.execution_class != 0 or (call.flags & 4 and target is entry),
+            imported = bool(target.flags & 32)
+            require(imported or target.execution_class != 0 or (call.flags & 4 and target is entry),
                     "managed call closure/type is unqualified")
-            require(entry.execution_class != 1 or target.execution_class == 1,
+            require(imported or entry.execution_class != 1 or target.execution_class == 1,
                     "portable caller reaches native-affine callee")
         else:
             require(target.execution_class == 0 and target.effects & (1 << call.effect),

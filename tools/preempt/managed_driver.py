@@ -32,7 +32,9 @@ from managed_verify import VerificationError, installed_verifier, require, run_n
 
 
 LTO_FLAGS = {"-flto": "full", "-flto=full": "full", "-flto=thin": "thin"}
-UBSAN_FLAGS = {"-fsanitize=undefined", "-fsanitize-trap=undefined"}
+UBSAN_TRAP = {"-fsanitize=undefined", "-fsanitize-trap=undefined"}
+UBSAN_REPORT = {"-fsanitize=undefined", "-fsanitize-minimal-runtime", "-fno-sanitize-recover=all"}
+SANITIZER_FLAGS = UBSAN_TRAP | UBSAN_REPORT
 SAFE_ICF_FLAG = "-Wl,--icf=safe"
 
 
@@ -53,12 +55,13 @@ class Invocation:
 
 def validate_driver_flags(arguments: list[str]) -> None:
     forbidden = re.compile(r"(@|flto|fpass-plugin|fplugin|ffunction-sections|fdata-sections|"
-                           r"fsanitize|fprofile|fpatchable-function|fno-pic|fno-PIC|"
+                           r"f(?:no-)?sanitize|fprofile|fpatchable-function|fno-pic|fno-PIC|"
                            r"--icf|--gc-sections|-dead_strip|--emit-relocs|--relax|--section-start|"
                            r"-order_file|--symbol-ordering-file|--script|-T,|--defsym|--wrap)")
-    require("-fsanitize=undefined" not in arguments or UBSAN_FLAGS.issubset(arguments),
-            "managed UBSan requires -fsanitize-trap=undefined")
-    qualified = LTO_FLAGS.keys() | UBSAN_FLAGS | {SAFE_ICF_FLAG}
+    profile = SANITIZER_FLAGS.intersection(arguments)
+    require(not profile or profile == UBSAN_TRAP or profile == UBSAN_REPORT,
+            "managed UBSan requires trap mode or the fatal minimal runtime")
+    qualified = LTO_FLAGS.keys() | SANITIZER_FLAGS | {SAFE_ICF_FLAG}
     require(not any(forbidden.search(arg) for arg in arguments if arg not in qualified),
             "instrumentation, section rewriting, interposition and link folding require another qualified profile")
 
@@ -104,6 +107,9 @@ def collect_compiler_input(inv: Invocation, arg: str, args: Iterator[str]) -> No
         if arg == "-pthread":
             inv.compile_flags.append(arg)
     elif arg.startswith(("--target=", "--sysroot=", "-mmacosx-version-min=", "-mios-version-min=")):
+        inv.compile_flags.append(arg)
+        inv.link_flags.append(arg)
+    elif arg in SANITIZER_FLAGS:
         inv.compile_flags.append(arg)
         inv.link_flags.append(arg)
     elif arg.endswith(".c") and not arg.startswith("-"):
@@ -323,8 +329,12 @@ def native_link_flags(inv: Invocation, triple: str) -> list[str]:
                 "-Wl,--export-dynamic-symbol=__llam_managed_anchor_*"]
     if "windows" in triple or "mingw" in triple:
         return ["-Wl,--build-id"]
-    if "apple" in triple and not any(flag in ("-shared", "-dynamiclib") for flag in inv.link_flags):
-        return ["-Wl,-export_dynamic"]
+    if "apple" in triple:
+        if any(flag in ("-shared", "-dynamiclib") for flag in inv.link_flags):
+            if not any("-install_name" in flag.split(",") for flag in inv.link_flags):
+                return ["-Xlinker", "-install_name", "-Xlinker", "@rpath/" + inv.output.name]
+        else:
+            return ["-Wl,-export_dynamic"]
     return []
 
 
@@ -336,6 +346,9 @@ def compile_invocation(inv: Invocation) -> None:
     if inv.mode == "required":
         env["LLAM_MANAGED_REQUIRED"] = "1"
     triple = target_triple(clang, inv.link_flags)
+    if UBSAN_REPORT.issubset(inv.compile_flags):
+        require("linux" in triple or "apple" in triple,
+                "managed minimal UBSan runtime is qualified on Linux and macOS")
     profile_flags = target_profile_flags(inv, triple)
     platform_flags = native_link_flags(inv, triple)
     with tempfile.TemporaryDirectory(prefix=".llam-managed-", dir=inv.output.parent) as temp:

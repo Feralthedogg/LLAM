@@ -49,6 +49,7 @@ typedef struct llam_managed_entry_ref {
 typedef struct llam_managed_extent {
     uintptr_t begin;
     uintptr_t end;
+    const llam_llpm2_entry_t *body;
 } llam_managed_extent_t;
 
 typedef struct llam_managed_index {
@@ -170,9 +171,11 @@ static int llam_managed_index_build(llam_module_t *modules, const llam_module_t 
                 /* Compatibility code never runs on an async-capable M. Its
                  * unrelated ISA requirements cannot downgrade managed peers. */
                 if (entry->execution_class != LLAM_LLPM2_LEGACY) out->required_isa |= entry->required_isa;
-                out->extents[out->extent_count++] = (llam_managed_extent_t){entry->code_begin, entry->code_end};
+                out->extents[out->extent_count++] = (llam_managed_extent_t){
+                    entry->code_begin, entry->code_end, entry};
                 if (entry->native_end != 0U) {
-                    out->extents[out->extent_count++] = (llam_managed_extent_t){entry->native_entry, entry->native_end};
+                    out->extents[out->extent_count++] = (llam_managed_extent_t){
+                        entry->native_entry, entry->native_end, NULL};
                 }
             }
             for (size_t j = 0U; j < record->range_count; ++j) {
@@ -665,16 +668,17 @@ void llam_managed_task_release(llam_task_t *task) {
     task->local_executor = NULL;
 }
 
-static bool llam_managed_index_contains(const llam_managed_index_t *index, uintptr_t pc) {
+static const llam_managed_extent_t *llam_managed_index_find_extent(
+    const llam_managed_index_t *index, uintptr_t pc) {
     size_t low = 0U, high = index->extent_count;
     while (low < high) {
         size_t middle = low + (high - low) / 2U;
         const llam_managed_extent_t *extent = &index->extents[middle];
         if (pc < extent->begin) high = middle;
         else if (pc >= extent->end) low = middle + 1U;
-        else return true;
+        else return extent;
     }
-    return false;
+    return NULL;
 }
 
 static const llam_managed_entry_ref_t *llam_managed_index_find_entry(
@@ -716,7 +720,7 @@ static int llam_managed_classify_task(llam_managed_catalog_t *catalog,
         out->execution_class = descriptor->execution_class;
         if ((descriptor->flags & LLAM_LLPM2_ENTRY_NO_PREEMPT) != 0U)
             out->spawn_flags |= LLAM_SPAWN_F_NO_PREEMPT;
-    } else if (llam_managed_index_contains(&catalog->index, address) || required) {
+    } else if (llam_managed_index_find_extent(&catalog->index, address) != NULL || required) {
         /* A body/interior/thunk continuation cannot borrow legacy admission. */
         errno = ENOTSUP;
         return -1;
@@ -819,6 +823,29 @@ const llam_llpm2_range_t *llam_managed_catalog_find_safe(const llam_managed_cata
     return NULL;
 }
 
+static bool llam_managed_imports_ready(const llam_managed_catalog_t *catalog) {
+    for (const llam_module_t *module = catalog->modules; module != NULL; module = module->next) {
+        for (size_t i = 0U; i < module->records.count; ++i) {
+            const llam_llpm2_t *record = &module->records.records[i];
+            for (size_t j = 0U; j < record->entry_count; ++j) {
+                const llam_llpm2_entry_t *bridge = &record->entries[j];
+                if ((bridge->flags & LLAM_LLPM2_ENTRY_MANAGED_IMPORT) == 0U) continue;
+                const llam_llpm2_call_t *call = &record->calls[bridge->first_call];
+                uintptr_t actual;
+                if (!llam_managed_image_readonly(&module->image, call->native_target, sizeof(actual)))
+                    return false;
+                memcpy(&actual, (const void *)call->native_target, sizeof(actual));
+                const llam_managed_extent_t *extent = llam_managed_index_find_extent(&catalog->index, actual);
+                const llam_llpm2_entry_t *target = extent != NULL ? extent->body : NULL;
+                if (target == NULL || target->managed_entry != actual ||
+                    target->execution_class != LLAM_LLPM2_PORTABLE || target->type_id != bridge->type_id ||
+                    (target->flags & LLAM_LLPM2_ENTRY_NORETURN) != 0U) return false;
+            }
+        }
+    }
+    return true;
+}
+
 int llam_managed_catalog_run_begin(llam_runtime_t *runtime) {
     if (runtime->execution_lease_mode == LLAM_EXECUTION_LEASE_LEGACY) return 0;
     pthread_mutex_lock(&g_managed_catalog_lock);
@@ -829,6 +856,9 @@ int llam_managed_catalog_run_begin(llam_runtime_t *runtime) {
         result = -1;
     } else if (catalog->running) {
         errno = EBUSY;
+        result = -1;
+    } else if (!llam_managed_imports_ready(catalog)) {
+        errno = EXDEV;
         result = -1;
     } else {
         llam_managed_catalog_invalidate_profile(catalog);

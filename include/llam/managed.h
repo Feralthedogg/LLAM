@@ -37,6 +37,14 @@ extern "C" {
 extern void (*__llam_managed_target(void (*native_entry)(void)))(void);
 #define LLAM_MANAGED_TARGET(function_name) \
     ((__typeof__(&(function_name)))__llam_managed_target((void (*)(void))(function_name)))
+
+/** A typed managed import. Mark the provider definition with
+ * LLAM_MANAGED_EXPORT. A managed runtime must admit and pin both images before
+ * either can run. Portable imports are supported on ELF and Mach-O. */
+extern void (*__llam_managed_import(void (*native_entry)(void)))(void);
+#define LLAM_MANAGED_EXPORT __attribute__((annotate("llam-managed-export;")))
+#define LLAM_MANAGED_IMPORT(function_name) \
+    ((__typeof__(&(function_name)))__llam_managed_import((void (*)(void))(function_name)))
 #endif
 
 typedef struct llam_module llam_module_t;

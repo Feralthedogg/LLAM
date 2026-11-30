@@ -338,6 +338,26 @@ class ManagedCompilerTests(unittest.TestCase):
         self.assertGreater(report["safe_instructions"], 0)
         self.assertEqual(decoder.call_count, 1)
 
+    @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"),
+                         "uses the POSIX compiler-rt minimal UBSan runtime")
+    def test_fatal_ubsan_runtime_reports_and_exits_inside_native_guard(self) -> None:
+        source = self.work / "ubsan-report.c"
+        source.write_text(
+            "void llam_managed_native_enter(void) {}\n"
+            "void llam_managed_native_leave(void) {}\n"
+            "__attribute__((noinline)) int checked(int x) { return x + 2147483646; }\n"
+            "int main(int argc, char **argv) { (void)argv; return checked(argc) != 2147483647; }\n")
+        output = self.work / "ubsan-report"
+        flags = ["-fsanitize=undefined", "-fsanitize-minimal-runtime", "-fno-sanitize-recover=all"]
+        result = self.driver(*flags, str(source), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(subprocess.run([str(output)], check=False, timeout=10).returncode, 0)
+        failure = subprocess.run([str(output), "overflow"], check=False, timeout=10, capture_output=True)
+        self.assertLess(failure.returncode, 0)
+        self.assertIn(b"ubsan: add-overflow", failure.stderr)
+        report = verify(output, self.llvm / "llvm-objdump")
+        self.assertGreater(report["managed_entries"], 0)
+
     def mutation(self, name: str, data: bytes) -> Path:
         path = self.work / name
         path.write_bytes(data)

@@ -21,6 +21,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalAlias.h"
@@ -94,8 +95,51 @@ void lowerFiniteIndirectCalls(Module &M) {
     }
 }
 
-void lowerManagedTargetMarkers(Module &M) {
-    Function *Marker = M.getFunction("__llam_managed_target");
+bool crossImageTarget(const Module &M) {
+    return M.getTargetTriple().isOSLinux() || M.getTargetTriple().isOSDarwin();
+}
+
+std::string managedExportName(const Function &F) {
+    return ("__llam_managed_export." + F.getName()).str();
+}
+
+Function *createManagedImport(Module &M, Function &Target) {
+    if (!crossImageTarget(M) || !Target.isDeclaration() || !llam::scalarCABI(Target))
+        report_fatal_error("LLAM managed imports require a portable external C function on ELF or Mach-O");
+    std::string ExportName = managedExportName(Target);
+    if (M.getNamedValue(ExportName) != nullptr) report_fatal_error("LLAM managed export name is reserved");
+    auto *Export = Function::Create(Target.getFunctionType(), GlobalValue::ExternalLinkage, ExportName, &M);
+    auto *Bridge = Function::Create(Target.getFunctionType(), GlobalValue::InternalLinkage,
+        ("__llam_import." + Target.getName()).str(), &M);
+    auto *Slot = new GlobalVariable(M, Export->getType(), true, GlobalValue::InternalLinkage,
+        Export, ("__llam_import_slot." + Target.getName()).str());
+    Slot->setExternallyInitialized(true);
+    Slot->setAlignment(Align(8));
+    appendToCompilerUsed(M, {Slot});
+    Bridge->addFnAttr(Attribute::NoInline);
+    Bridge->addFnAttr("llam.foreign.effect", "0");
+    Bridge->addFnAttr("llam.managed.class", "0");
+    Bridge->addFnAttr("llam.managed.flags", std::to_string(
+        LLAM_LLPM2_ENTRY_INTERNAL | LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE | LLAM_LLPM2_ENTRY_MANAGED_IMPORT));
+    Bridge->addFnAttr("llam.managed.effects", "1");
+    Bridge->addFnAttr("llam.managed.type", std::to_string(managedTypeIdentity(Target)));
+    Bridge->addFnAttr("llam.managed.native", Bridge->getName());
+    Bridge->addFnAttr("llam.runtime.binding", Slot->getName());
+    Bridge->addFnAttr("llam.runtime.contract", "0");
+    IRBuilder<> B(BasicBlock::Create(M.getContext(), "managed.import", Bridge));
+    LoadInst *Pointer = B.CreateLoad(Export->getType(), Slot);
+    Pointer->setVolatile(true);
+    SmallVector<Value *, 8> Args;
+    for (Argument &Arg : Bridge->args()) Args.push_back(&Arg);
+    CallInst *Call = B.CreateCall(Export->getFunctionType(), Pointer, Args);
+    Call->setTailCallKind(CallInst::TCK_NoTail);
+    if (Bridge->getReturnType()->isVoidTy()) B.CreateRetVoid();
+    else B.CreateRet(Call);
+    return Bridge;
+}
+
+void lowerManagedTargetMarkers(Module &M, StringRef MarkerName, bool Import) {
+    Function *Marker = M.getFunction(MarkerName);
     if (Marker == nullptr) return;
     if (!Marker->isDeclaration() || !llam::matchesContract(*Marker, "pp")) {
         report_fatal_error("LLAM managed target marker ABI is unqualified");
@@ -127,7 +171,11 @@ void lowerManagedTargetMarkers(Module &M) {
         }
         if (Uses.empty()) report_fatal_error("LLAM managed target marker has no checked call");
         Function *Body = Target;
-        if (Target->isDeclaration()) {
+        if (Import) {
+            Function *&Bridge = Declarations[Target];
+            if (Bridge == nullptr) Bridge = createManagedImport(M, *Target);
+            Body = Bridge;
+        } else if (Target->isDeclaration()) {
             Function *&Declaration = Declarations[Target];
             if (Declaration == nullptr) {
                 std::string Name = (Target->getName() + ".llam.body").str();
@@ -183,6 +231,22 @@ bool referencesTLS(const Value *V, unsigned Depth = 0U) {
     return false;
 }
 
+// Compiler-rt's fatal minimal UBSan ABI is void(void). The diagnostic runs
+// inside a native guard and terminates before it could return to managed code.
+bool fatalUBSanHandler(const Function &F) {
+    StringRef Name = F.getName();
+    if (!F.doesNotReturn() || !F.doesNotThrow() || F.getCallingConv() != CallingConv::C ||
+        F.getAddressSpace() != 0U || F.isVarArg() || !F.arg_empty() || !F.getReturnType()->isVoidTy() ||
+        !Name.consume_front("__ubsan_handle_") || !Name.consume_back("_minimal_abort")) return false;
+    return StringSwitch<bool>(Name)
+        .Cases({"add_overflow", "sub_overflow", "mul_overflow", "negate_overflow",
+                "divrem_overflow", "shift_out_of_bounds", "out_of_bounds", "local_out_of_bounds",
+                "type_mismatch", "alignment_assumption", "pointer_overflow", "float_cast_overflow",
+                "load_invalid_value", "invalid_builtin", "vla_bound_not_positive",
+                "nonnull_arg", "nonnull_return", "function_type_mismatch"}, true)
+        .Default(false);
+}
+
 unsigned declaredEffect(const Function &F,
                         const DenseMap<const Function *, std::string> &Annotations,
                         const TargetLibraryInfo &TLI) {
@@ -195,6 +259,7 @@ unsigned declaredEffect(const Function &F,
     if (Annotation.contains("llam-foreign-blocking;")) return LLAM_LLPM2_EFFECT_FOREIGN_BLOCKING;
     if (Annotation.contains("llam-native-affine;")) return LLAM_LLPM2_EFFECT_NATIVE_AFFINE;
     if (const llam::RuntimeContract *Contract = llam::runtimeContract(F)) return Contract->Effect;
+    if (fatalUBSanHandler(F)) return LLAM_LLPM2_EFFECT_FOREIGN_FAST;
     // The SDK contract and LLVM's target libc model must agree on both the
     // symbol and its ABI. A familiar spelling alone never grants an effect.
     LibFunc LibraryFunction;
@@ -379,7 +444,8 @@ public:
     PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
         llam::rejectRetiredBSDTarget(M.getTargetTriple());
         const bool Required = std::getenv("LLAM_MANAGED_REQUIRED") != nullptr;
-        lowerManagedTargetMarkers(M);
+        lowerManagedTargetMarkers(M, "__llam_managed_target", false);
+        lowerManagedTargetMarkers(M, "__llam_managed_import", true);
         lowerFiniteIndirectCalls(M);
         lowerMemoryIntrinsics(M);
         lowerMemoryPatterns(M);
@@ -398,6 +464,8 @@ public:
         SmallString<32> BuildId;
         MD5::stringifyResult(Sum, BuildId);
         for (Function &F : M) {
+            if (F.getName().starts_with("__llam_import."))
+                F.addFnAttr("llam.managed.build", BuildId);
             if (F.isDeclaration() || F.getName().starts_with("__llam_") ||
                 F.getName() == "llam_managed_native_enter" || F.getName() == "llam_managed_native_leave") continue;
             // LLVM may choose fastcc for a nonescaping C helper before this
@@ -467,6 +535,12 @@ public:
             auto A = Annotations.find(Body);
             bool ExplicitLegacy = A != Annotations.end() &&
                 StringRef(A->second).contains("llam-legacy;");
+            bool Export = A != Annotations.end() &&
+                StringRef(A->second).contains("llam-managed-export;");
+            if (Export && (!crossImageTarget(M) || (E & (Unknown | Affine)) != 0U ||
+                Body->getLinkage() != GlobalValue::ExternalLinkage || !llam::scalarCABI(*Body))) {
+                report_fatal_error("LLAM cross-image exports require an externally visible portable C definition");
+            }
             if ((E & Unknown) != 0U && Required && !ExplicitLegacy) {
                 report_fatal_error(Twine("LLAM managed effect/ABI is unqualified: ") + Body->getName());
             }
@@ -532,6 +606,14 @@ public:
             Body->setUnnamedAddr(GlobalValue::UnnamedAddr::None);
             Body->addFnAttr(Attribute::NoInline);
             Body->addFnAttr("llam.managed.native", Name);
+            if (Export) {
+                std::string ExportName = managedExportName(*Native);
+                if (M.getNamedValue(ExportName) != nullptr) report_fatal_error("LLAM managed export name is reserved");
+                GlobalAlias *Alias = GlobalAlias::create(Body->getValueType(), Body->getAddressSpace(),
+                    GlobalValue::ExternalLinkage, ExportName, Body, &M);
+                Alias->setVisibility(GlobalValue::DefaultVisibility);
+                appendToCompilerUsed(M, {Alias});
+            }
             Bodies[Native] = Body;
         }
         for (const auto &[Native, Body] : Bodies) {
@@ -623,9 +705,13 @@ public:
                     Foreign->setCallingConv(Target->getCallingConv());
                     Foreign->setAttributes(Target->getAttributes());
                     Foreign->setTailCallKind(CallInst::TCK_NoTail);
-                    if (NativeDomain) EmitGuard(B, 1U);
-                    if (Bridge->getReturnType()->isVoidTy()) B.CreateRetVoid();
-                    else B.CreateRet(Foreign);
+                    if (Target->doesNotReturn()) {
+                        B.CreateUnreachable();
+                    } else {
+                        if (NativeDomain) EmitGuard(B, 1U);
+                        if (Bridge->getReturnType()->isVoidTy()) B.CreateRetVoid();
+                        else B.CreateRet(Foreign);
+                    }
                 }
                 Call->setCalledFunction(Bridge);
                 F->setMemoryEffects(MemoryEffects::unknown());

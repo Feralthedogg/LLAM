@@ -24,7 +24,7 @@
 #define LLPM2_FLAGS_KNOWN UINT32_C(63)
 #define LLPM2_EFFECTS_KNOWN UINT32_C(63)
 #define LLPM2_ISA_KNOWN UINT64_C(31)
-#define LLPM2_ENTRY_FLAGS_KNOWN UINT32_C(31)
+#define LLPM2_ENTRY_FLAGS_KNOWN UINT32_C(63)
 #define LLPM2_CALL_FLAGS_KNOWN UINT16_C(127)
 #define LLPM2_SEAL_FLAGS (LLAM_LLPM2_MACHINE_VERIFIED | \
                          LLAM_LLPM2_LINK_VERIFIED | LLAM_LLPM2_IMMUTABLE_TEXT | LLAM_LLPM2_IMAGE_ANCHOR)
@@ -241,14 +241,21 @@ static llam_preempt_metadata_result_t validate(const llam_llpm2_t *m,
         }
         bool native_boundary = (e->flags & LLAM_LLPM2_ENTRY_NATIVE_BOUNDARY) != 0U;
         bool runtime_bridge = (e->flags & LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE) != 0U;
+        bool managed_import = (e->flags & LLAM_LLPM2_ENTRY_MANAGED_IMPORT) != 0U;
         if (native_boundary && (e->execution_class != LLAM_LLPM2_LEGACY ||
             (e->flags & LLAM_LLPM2_ENTRY_INTERNAL) == 0U || e->native_end != 0U ||
             e->guard_bindings == 0U || e->native_entry != e->code_begin)) {
             return LLAM_PREEMPT_METADATA_INVALID;
         }
-        if (runtime_bridge && (e->flags != (LLAM_LLPM2_ENTRY_INTERNAL | LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE) ||
+        if (managed_import && (!runtime_bridge || h->native_abi == LLAM_LLPM2_ABI_WIN64 ||
+                              e->effects != (UINT32_C(1) << LLAM_LLPM2_EFFECT_MANAGED))) {
+            return LLAM_PREEMPT_METADATA_INVALID;
+        }
+        unsigned bridge_flags = LLAM_LLPM2_ENTRY_INTERNAL | LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE |
+            (managed_import ? LLAM_LLPM2_ENTRY_MANAGED_IMPORT : 0U);
+        if (runtime_bridge && (e->flags != bridge_flags ||
             e->execution_class != LLAM_LLPM2_LEGACY || e->native_entry != e->code_begin ||
-            (e->effects != (UINT32_C(1) << LLAM_LLPM2_EFFECT_RUNTIME_CRITICAL) &&
+            (!managed_import && e->effects != (UINT32_C(1) << LLAM_LLPM2_EFFECT_RUNTIME_CRITICAL) &&
              e->effects != (UINT32_C(1) << LLAM_LLPM2_EFFECT_NATIVE_AFFINE)) ||
             e->guard_bindings != 0U || e->native_end != 0U || e->range_count != 0U || e->call_count != 1U)) {
             return LLAM_PREEMPT_METADATA_INVALID;
@@ -326,10 +333,12 @@ static llam_preempt_metadata_result_t validate(const llam_llpm2_t *m,
             }
             if (runtime_body != runtime_bridge || (!runtime_body && c->contract_id != 0U) ||
                 (runtime_body && (c->flags != (LLAM_LLPM2_CALL_INDIRECT | LLAM_LLPM2_CALL_RUNTIME_BODY) ||
-                 c->effect != llam_llpm2_runtime_effect(c->contract_id) || c->native_target == 0U ||
+                 c->native_target == 0U ||
                  (c->native_target & 7U) != 0U || c->native_target > UINTPTR_MAX - 8U ||
                  !in_image(c->native_target + 8U, base, size, true) || c->type_id != e->type_id ||
-                 c->type_id != llam_llpm2_runtime_type_id(c->contract_id, h->architecture, h->native_abi)))) {
+                 (managed_import ? c->effect != LLAM_LLPM2_EFFECT_MANAGED || c->contract_id != 0U :
+                  c->effect != llam_llpm2_runtime_effect(c->contract_id) ||
+                  c->type_id != llam_llpm2_runtime_type_id(c->contract_id, h->architecture, h->native_abi))))) {
                 return LLAM_PREEMPT_METADATA_INVALID;
             }
             if (c->flags != 0U && c->flags != LLAM_LLPM2_CALL_NATIVE_THUNK &&

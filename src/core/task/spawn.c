@@ -284,12 +284,9 @@ static bool llam_public_stack_class_valid(uint32_t stack_class) {
 
 #if LLAM_PLATFORM_WINDOWS && LLAM_ARCH_X86_64 && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
 #if defined(LLAM_ENABLE_TEST_HOOKS)
-static _Atomic(llam_runtime_t *) g_windows_async_spawn_gate_runtime =
-    ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_spawn_gate_observed =
-    ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_spawn_gate_release =
-    ATOMIC_VAR_INIT(NULL);
+static _Atomic(llam_runtime_t *) g_windows_async_spawn_gate_runtime;
+static _Atomic(atomic_uint *) g_windows_async_spawn_gate_observed;
+static _Atomic(atomic_uint *) g_windows_async_spawn_gate_release;
 
 void llam_windows_async_test_host_spawn_gate(llam_runtime_t *runtime,
                                             atomic_uint *observed,

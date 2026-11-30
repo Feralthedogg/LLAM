@@ -171,6 +171,8 @@ static bool validate_runtime_import(const llam_managed_image_t *image, const lla
                                       const uintptr_t expected_guards[2]) {
     if ((call->flags & LLAM_LLPM2_CALL_RUNTIME_BODY) == 0U) return true;
     if (!llam_managed_image_readonly(image, call->native_target, sizeof(uintptr_t))) return false;
+    if (call->effect == LLAM_LLPM2_EFFECT_MANAGED && call->contract_id == 0U)
+        return true; /* The complete pinned catalog validates the relocated target. */
     uintptr_t expected = 0U, actual = 0U;
     const char *name = NULL;
     if (!runtime_import(call->contract_id, &expected, &name) ||

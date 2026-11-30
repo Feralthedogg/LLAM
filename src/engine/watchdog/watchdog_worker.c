@@ -151,12 +151,9 @@ static void llam_watchdog_test_publish(llam_runtime_t *rt, unsigned decision) {
 #if LLAM_PLATFORM_WINDOWS && LLAM_ARCH_X86_64 && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
 #include "windows_async_lifetime.h"
 #if defined(LLAM_ENABLE_TEST_HOOKS)
-static _Atomic(atomic_uint *) g_windows_async_ctrl_entry_observed =
-    ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_ctrl_entry_release =
-    ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_ctrl_entry_ticks =
-    ATOMIC_VAR_INIT(NULL);
+static _Atomic(atomic_uint *) g_windows_async_ctrl_entry_observed;
+static _Atomic(atomic_uint *) g_windows_async_ctrl_entry_release;
+static _Atomic(atomic_uint *) g_windows_async_ctrl_entry_ticks;
 
 void llam_windows_async_test_ctrl_entry_gate(atomic_uint *observed,
                                             atomic_uint *release,
