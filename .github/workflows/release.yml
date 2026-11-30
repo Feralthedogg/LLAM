@@ -144,10 +144,19 @@ jobs:
       - name: Check the native Intel LLVM toolchain
         if: matrix.target == 'macos-x86_64'
         run: |
-          llvm="$RUNNER_TEMP/llam-llvm-intel/build"
+          work="$RUNNER_TEMP/llam-llvm-intel"
+          llvm="$work/build"
           test "$("$llvm/bin/llvm-config" --version)" = 23.1.2
           test "$(lipo -archs "$llvm/lib/libLLVM.dylib")" = x86_64
-          printf 'LLAM_INTEL_LLVM_PREFIX=%s\n' "$RUNNER_TEMP/llam-llvm-intel/build" >> "$GITHUB_ENV"
+          # The generated LLVMConfig.cmake includes this source-tree module.
+          module="$work/source/llvm/cmake/modules/LLVM-Config.cmake"
+          if [ ! -f "$module" ]; then
+            mkdir -p "$(dirname "$module")"
+            curl --fail --location --retry 3 --output "$module" \
+              https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-23.1.2/llvm/cmake/modules/LLVM-Config.cmake
+          fi
+          printf '%s  %s\n' 498af69125618f73bce3c81440db92f22148a601f8caa3d34ad3f83b77586b98 "$module" | shasum -a 256 --check
+          printf 'LLAM_INTEL_LLVM_PREFIX=%s\n' "$llvm" >> "$GITHUB_ENV"
 
       - name: Build and qualify managed producer
         if: matrix.llvm_archive != '' || matrix.target == 'macos-x86_64'
