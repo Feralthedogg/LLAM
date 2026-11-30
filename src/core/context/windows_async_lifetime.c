@@ -32,6 +32,7 @@
 #define LLAM_WINDOWS_ASYNC_CONTEXT_FLAGS (CONTEXT_ALL | CONTEXT_XSTATE)
 #define LLAM_WINDOWS_ASYNC_AVX512_XSTATE UINT64_C(0xe0)
 #define LLAM_WINDOWS_ASYNC_CET_XSTATE UINT64_C(0x800)
+#define LLAM_WINDOWS_ASYNC_AMX_XSTATE UINT64_C(0x60000)
 #define LLAM_WINDOWS_ASYNC_SUPPORTED_XSTATE (UINT64_C(0x807) | LLAM_WINDOWS_ASYNC_AVX512_XSTATE)
 #define LLAM_WINDOWS_ASYNC_CAPSULE_BUDGET UINT64_C(67108864)
 
@@ -937,7 +938,7 @@ static void llam_windows_capsule_destroy(void *object, void *argument) {
     }
 }
 
-static bool llam_windows_async_profile_supported(DWORD64 *features_out) {
+static bool llam_windows_async_profile_supported(bool managed, DWORD64 *features_out) {
     PROCESS_MITIGATION_USER_SHADOW_STACK_POLICY policy = {0};
     DWORD64 features = GetEnabledXStateFeatures();
     if (!GetProcessMitigationPolicy(GetCurrentProcess(), ProcessUserShadowStackPolicy,
@@ -945,8 +946,12 @@ static bool llam_windows_async_profile_supported(DWORD64 *features_out) {
         policy.EnableUserShadowStack || policy.AuditUserShadowStack ||
         policy.EnableUserShadowStackStrictMode ||
         policy.SetContextIpValidation || policy.AuditSetContextIpValidation ||
-        policy.SetContextIpValidationRelaxedMode || features == 0U ||
-        (features & ~LLAM_WINDOWS_ASYNC_SUPPORTED_XSTATE) != 0U) return false;
+        policy.SetContextIpValidationRelaxedMode) return false;
+    /* Managed code excludes AMX instructions and enters a native guard before
+     * foreign code can use them. Keep tile state on its original native M by
+     * excluding it from both the capture and the restore requests. */
+    if (managed) features &= ~LLAM_WINDOWS_ASYNC_AMX_XSTATE;
+    if (features == 0U || (features & ~LLAM_WINDOWS_ASYNC_SUPPORTED_XSTATE) != 0U) return false;
     *features_out = features;
     return true;
 }
@@ -969,7 +974,8 @@ static int llam_windows_async_enable_locked(llam_runtime_t *rt) {
         errno = EBUSY;
         return -1;
     }
-    if (!llam_windows_async_profile_supported(&features)) {
+    if (!llam_windows_async_profile_supported(rt->execution_lease_mode == LLAM_EXECUTION_LEASE_REGISTERED,
+                                               &features)) {
         errno = ENOTSUP;
         return -1;
     }
