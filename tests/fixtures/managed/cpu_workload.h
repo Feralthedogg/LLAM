@@ -26,6 +26,8 @@ typedef struct llam_managed_cpu_workload {
     unsigned started;
     unsigned finished;
     unsigned capture_release; /* Refill fixture waits for a witnessed capture. */
+    unsigned await_observer;
+    unsigned long long wait_checksum;
 } llam_managed_cpu_workload_t;
 
 typedef struct llam_managed_cpu_observation {

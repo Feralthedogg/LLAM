@@ -18,8 +18,9 @@ asynchronous capture uses the platform's kernel transport.
 
 The ordinary and managed constructors default to `ASYNC_REQUIRED`: LLVM-qualified C runs with native
 asynchronous preemption after loaded-image validation and a probe on every selected
-OS thread. Full snapshots return on their original M with a fresh P execution lease.
-Native-affine tasks retain a dedicated M. The `ASYNC_REQUIRED` policy refuses
+OS thread. A captured portable continuation can resume on a compatible peer M
+with a fresh P execution lease. Native-affine tasks retain a dedicated M,
+and local executor tasks retain their shared M. The `ASYNC_REQUIRED` policy refuses
 metadata-free legacy tasks, and `ASYNC_AUTO` runs them on a separate compatibility P.
 See the [managed C guide](../../guides/managed-c.md).
 

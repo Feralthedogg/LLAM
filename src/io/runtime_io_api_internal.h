@@ -482,7 +482,19 @@ int llam_try_direct_blocking_rw_forced(llam_fd_t fd,
 int llam_socket_connect_error(llam_fd_t fd);
 int llam_try_socket_pollin_now(llam_fd_t fd, short events, short *revents);
 int llam_try_direct_blocking_poll(llam_fd_t fd, short events, int timeout_ms, short *revents);
+#if LLAM_RUNTIME_BACKEND_KQUEUE
+typedef struct llam_darwin_fd_mode {
+    int saved_flags;
+    bool restore;
+    bool socket;
+} llam_darwin_fd_mode_t;
+
+int llam_darwin_fd_begin(int fd, bool socket_only, llam_darwin_fd_mode_t *mode);
+void llam_darwin_fd_end(int fd, const llam_darwin_fd_mode_t *mode);
+ssize_t llam_darwin_io_attempt(const llam_io_req_t *req);
+#endif
 #if LLAM_RUNTIME_BACKEND_WINDOWS
+int llam_windows_ensure_socket_nonblocking(llam_fd_t fd, bool allow_cache);
 bool llam_windows_socket_nonblocking_cached(llam_fd_t fd);
 void llam_windows_socket_nonblocking_forget(llam_runtime_t *rt, llam_fd_t fd);
 void llam_windows_forget_fd_assoc(llam_runtime_t *rt, llam_fd_t fd);
@@ -490,6 +502,9 @@ bool llam_windows_iocp_poll_supported(llam_fd_t fd, short events);
 #endif
 
 /* Blocking fallback callbacks executed on the runtime blocking pool. */
+#if LLAM_PLATFORM_POSIX
+ssize_t llam_bounded_file_transfer(int fd, void *buf, size_t count, bool writing);
+#endif
 bool llam_blocking_req_cancelled(const llam_io_req_t *req);
 void llam_blocking_req_set_cancelled(llam_io_req_t *req);
 void *llam_blocking_read_impl(void *arg);

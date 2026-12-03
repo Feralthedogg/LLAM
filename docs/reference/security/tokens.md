@@ -40,8 +40,7 @@ trusted LLAM broker process
 
 ## Tokens and keys
 
-The current 3.0.0 implementation provides the following internal token and
-broker-control foundation:
+LLAM 3.0.1 provides the following internal token and broker controls:
 
 - `llam_capability_token_t` carries runtime id, object family, slot,
   generation, rights, revocation epoch, broker-session subject id, nonce, and

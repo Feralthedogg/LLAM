@@ -58,6 +58,7 @@ typedef struct foreign_test {
     foreign_case_t mode;
     llam_task_local_key_t cleanup_key;
     atomic_uint cleanups;
+    atomic_uint portable_cleanups;
     atomic_uint cleanup_gate_checked;
     atomic_uint failures;
     atomic_uint forbidden_calls;
@@ -320,12 +321,24 @@ static TEST_NOINLINE void portable_inspect(foreign_test_t *test) {
                      g_llam_tls_processor == test->origin_processor);
 }
 
-static void affine_cleanup(void *argument);
+static void portable_cleanup(void *argument) {
+    foreign_test_t *test = argument;
+    void *out = test;
+    task_check(test, llam_call_blocking_result(forbidden_callback, test, &out) == -1 &&
+                     errno == ENOTSUP && out == test);
+    atomic_fetch_add_explicit(&test->portable_cleanups, 1U, memory_order_relaxed);
+}
 
 static void portable_task(void *argument) {
     foreign_test_t *test = argument;
-    task_check(test, llam_task_local_set_owned(LLAM_TASK_LOCAL_INVALID_KEY, test, affine_cleanup) == -1 &&
-                     errno == ENOTSUP);
+    task_check(test, llam_task_local_set_owned(LLAM_TASK_LOCAL_INVALID_KEY, test, portable_cleanup) == -1 &&
+                     errno == EINVAL);
+    llam_task_local_key_t key = LLAM_TASK_LOCAL_INVALID_KEY;
+    task_check(test, llam_task_local_key_create(&key) == 0);
+    if (key != LLAM_TASK_LOCAL_INVALID_KEY) {
+        task_check(test, llam_task_local_set_owned(key, test, portable_cleanup) == 0);
+        task_check(test, llam_task_local_key_delete(key) == 0);
+    }
     void *result = test;
     errno = 0;
     task_check(test, llam_call_native_affine_result(forbidden_callback, test, &result) == -1 &&
@@ -451,6 +464,7 @@ static int run_case(foreign_case_t mode) {
     if (!destroying) llam_runtime_destroy(test.runtime);
     CHECK(started && progressed && held && stopped && completed && test.run_result == 0);
     CHECK(atomic_load_explicit(&test.cleanups, memory_order_acquire) == 1U);
+    CHECK(atomic_load_explicit(&test.portable_cleanups, memory_order_acquire) == 1U);
     if (mode == FOREIGN_CAPTURE_GATE)
         CHECK(atomic_load_explicit(&test.cleanup_gate_checked, memory_order_acquire) == 1U);
     CHECK(llam_task_local_key_delete(test.cleanup_key) == 0);

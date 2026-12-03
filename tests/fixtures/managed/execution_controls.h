@@ -27,6 +27,14 @@ typedef struct execution_controls_work {
     atomic_uint peer_ready, phase, probe_done, peer_done, errors, cancellation_seen;
     uint64_t iterations;
 } execution_controls_work_t;
+
+typedef struct portable_child_work {
+    llam_runtime_t *runtime;
+    atomic_uint parent_ready;
+    atomic_uint ready;
+    bool observed_in_region;
+} portable_child_work_t;
+
 typedef struct local_executor_native_work local_executor_native_work_t;
 typedef struct local_executor_native_child {
     local_executor_native_work_t *work;

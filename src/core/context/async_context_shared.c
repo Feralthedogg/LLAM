@@ -62,6 +62,9 @@ typedef struct llam_shared_bank {
     uintptr_t restore_scheduler_sp;
     llam_processor_owner_ticket_t ticket;
     void *native;
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+    bool migrated;
+#endif
 #if defined(LLAM_ENABLE_TEST_HOOKS) || defined(LLAM_ENABLE_ASYNC_PROFILE)
     uint64_t requested_ns;
 #endif
@@ -92,6 +95,9 @@ struct llam_shared_control {
     bool registered;
     bool native_enabled; /* Compatibility Ms never own asynchronous native state. */
     uint64_t available_isa; /* Actual target M probe, intersected at run commit. */
+#if LLAM_ASYNC_CONTEXT_MIGRATION && LLAM_PLATFORM_DARWIN
+    uint64_t migration_profile; /* Copied before publishing the successful probe. */
+#endif
     const llam_async_native_ops_t *ops;
     void *native_binding;
     void *probe_context;
@@ -124,7 +130,7 @@ struct llam_shared_control {
     llam_task_t *ready_head;
     llam_task_t *ready_tail;
     atomic_uint ready_depth;
-    bool prefer_origin;
+    atomic_bool prefer_origin;
     atomic_uint retire_depth;
     atomic_uint finalizer_depth;
     atomic_uint execution_debt;
@@ -138,10 +144,14 @@ struct llam_shared_control {
     atomic_uint_fast64_t requests;
     atomic_uint_fast64_t captures;
     atomic_uint_fast64_t restores;
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+    atomic_uint_fast64_t cross_worker_restores;
+#endif
     atomic_uint_fast64_t witnesses;
     atomic_uint_fast64_t bindings_created;
     atomic_uint_fast64_t bindings_closed;
 #if defined(LLAM_ENABLE_TEST_HOOKS)
+    atomic_bool test_require_peer_restore;
     _Atomic(atomic_uint *) tail_observed[LLAM_ASYNC_SHARED_TEST_POINT_COUNT];
     _Atomic(atomic_uint *) tail_release[LLAM_ASYNC_SHARED_TEST_POINT_COUNT];
     bool handoff_pause;
@@ -227,13 +237,13 @@ static llam_shared_control_t *llam_shared_task_control(const llam_task_t *task) 
     return atomic_load_explicit(&capsule->origin, memory_order_acquire);
 }
 
-static llam_shard_t *llam_shared_shard(llam_shared_control_t *control) {
+static LLAM_NO_FIBER_SANITIZER llam_shard_t *llam_shared_shard(llam_shared_control_t *control) {
     llam_processor_t *processor = atomic_load_explicit(&control->worker->current_p, memory_order_acquire);
     return processor != NULL ? processor->compat_shard : control->worker->compat_shard;
 }
 
 #if defined(LLAM_ENABLE_TEST_HOOKS) || defined(LLAM_ENABLE_ASYNC_PROFILE)
-static void llam_shared_event_record(llam_shared_control_t *control, unsigned kind,
+static LLAM_NO_FIBER_SANITIZER void llam_shared_event_record(llam_shared_control_t *control, unsigned kind,
                                       const llam_shared_bank_t *bank,
                                       uint64_t pstate_before, uint64_t pstate_after,
                                       uint64_t observed_ns) {
@@ -320,7 +330,7 @@ void llam_async_shared_rearm_native_signals(llam_worker_t *worker) {
 }
 #endif
 
-static uintptr_t llam_shared_scheduler_sp(const llam_ctx_t *context) {
+static LLAM_NO_FIBER_SANITIZER uintptr_t llam_shared_scheduler_sp(const llam_ctx_t *context) {
 #if LLAM_ARCH_AARCH64
     return (uintptr_t)context->sp;
 #else
@@ -338,7 +348,7 @@ static bool llam_shared_scheduler_compatible(const llam_ctx_t *context) {
 #endif
 }
 
-static bool llam_shared_pc_allowed(const llam_shared_control_t *control,
+static LLAM_NO_FIBER_SANITIZER bool llam_shared_pc_allowed(const llam_shared_control_t *control,
                                     const llam_task_t *task, uintptr_t pc,
                                     uintptr_t *begin, uintptr_t *end) {
     const llam_runtime_t *runtime = control->runtime;
@@ -360,7 +370,7 @@ static bool llam_shared_pc_allowed(const llam_shared_control_t *control,
     return false;
 }
 
-static bool llam_shared_on_stack(const llam_task_t *task, uintptr_t sp) {
+static LLAM_NO_FIBER_SANITIZER bool llam_shared_on_stack(const llam_task_t *task, uintptr_t sp) {
     uintptr_t low = (uintptr_t)task->stack_base;
     return low != 0U && sp >= low && sp - low < task->stack_size &&
            (sp & (LLAM_ARCH_AARCH64 ? 15U : 7U)) == 0U;
@@ -430,7 +440,7 @@ static void llam_shared_wait_dispatch_service_locked(llam_shared_control_t *cont
 
 /* Native target is stopped, runtime locks are NOT held. Only immutable or
  * atomically published dispatch provenance is inspected in this transaction. */
-static bool llam_shared_stopped_tuple(llam_shared_control_t *control,
+static LLAM_NO_FIBER_SANITIZER bool llam_shared_stopped_tuple(llam_shared_control_t *control,
                                        const llam_shared_bank_t *bank, bool restoring) {
     llam_worker_t *worker = control->worker;
     llam_task_t *task = bank->task;
@@ -460,7 +470,7 @@ static bool llam_shared_stopped_tuple(llam_shared_control_t *control,
 #if LLAM_ASYNC_CONTEXT_SIGNAL
 /* Runs only after the stamped request has been claimed. Its pre-existing
  * operation owns the G/bank/binding; no ordinary gate is acquired here. */
-static bool llam_shared_signal_identity(const llam_async_signal_request_t *request,
+static LLAM_NO_FIBER_SANITIZER bool llam_shared_signal_identity(const llam_async_signal_request_t *request,
                                         const llam_shared_control_t *control,
                                         const llam_shared_bank_t *bank) {
     return request->runtime_run == control->run_generation &&
@@ -468,7 +478,7 @@ static bool llam_shared_signal_identity(const llam_async_signal_request_t *reque
            request->bank_generation != 0U && request->bank_generation == bank->generation;
 }
 
-int llam_async_shared_signal_handle(llam_async_signal_binding_t *binding,
+LLAM_NO_FIBER_SANITIZER int llam_async_shared_signal_handle(llam_async_signal_binding_t *binding,
                                    ucontext_t *frame, int entry_errno) {
     uintptr_t signal_low = (uintptr_t)binding->worker->signal_stack;
     uintptr_t signal_high = signal_low + binding->worker->signal_stack_size;
@@ -559,6 +569,8 @@ int llam_async_shared_signal_handle(llam_async_signal_binding_t *binding,
                     llam_shared_signal_event(control, LLAM_ASYNC_SHARED_TEST_RESTORE, bank,
                                               fresh_pstate, llam_signal_frame_flags(frame));
                     atomic_fetch_add_explicit(&control->restores, 1U, memory_order_relaxed);
+                    if (bank->migrated)
+                        atomic_fetch_add_explicit(&control->cross_worker_restores, 1U, memory_order_relaxed);
                     atomic_fetch_add_explicit(&shard->metrics.async_preempt_resumes, 1U, memory_order_relaxed);
                     atomic_store_explicit(&bank->phase, LLAM_ASYNC_BANK_RESTORING, memory_order_release);
                 }
@@ -579,8 +591,13 @@ int llam_async_shared_signal_handle(llam_async_signal_binding_t *binding,
         binding->refusal.sp = llam_signal_frame_sp(frame);
         binding->refusal.pstate = llam_signal_frame_flags(frame);
 #if LLAM_ARCH_AARCH64
-        memcpy(binding->refusal.first_record, frame->uc_mcontext.__reserved,
-               sizeof(binding->refusal.first_record));
+        const unsigned char *records = frame->uc_mcontext.__reserved;
+        memcpy(binding->refusal.first_record, records, sizeof(binding->refusal.first_record));
+        size_t next = binding->refusal.first_record[1];
+        memset(binding->refusal.second_record, 0, sizeof(binding->refusal.second_record));
+        if (next >= sizeof(binding->refusal.first_record) &&
+            next <= sizeof(frame->uc_mcontext.__reserved) - sizeof(binding->refusal.second_record))
+            memcpy(binding->refusal.second_record, records + next, sizeof(binding->refusal.second_record));
 #else
         binding->refusal.first_record[0] = frame->uc_mcontext.mc_flags;
         binding->refusal.first_record[1] = (uint32_t)frame->uc_mcontext.mc_fpformat;
@@ -755,15 +772,20 @@ static int llam_shared_prepare(llam_runtime_t *runtime) {
         atomic_init(&control->binding_ops, 0U);
         atomic_init(&control->retire_depth, 0U);
         atomic_init(&control->ready_depth, 0U);
+        atomic_init(&control->prefer_origin, false);
         atomic_init(&control->finalizer_depth, 0U);
         atomic_init(&control->execution_debt, 0U);
         atomic_init(&control->requests, 0U);
         atomic_init(&control->captures, 0U);
         atomic_init(&control->restores, 0U);
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+        atomic_init(&control->cross_worker_restores, 0U);
+#endif
         atomic_init(&control->witnesses, 0U);
         atomic_init(&control->bindings_created, 0U);
         atomic_init(&control->bindings_closed, 0U);
 #if defined(LLAM_ENABLE_TEST_HOOKS)
+        atomic_init(&control->test_require_peer_restore, false);
         for (unsigned i = 0U; i < LLAM_ASYNC_SHARED_TEST_POINT_COUNT; ++i) {
             atomic_init(&control->tail_observed[i], NULL);
             atomic_init(&control->tail_release[i], NULL);
@@ -1254,14 +1276,114 @@ bool llam_async_preempt_enqueue_locked(llam_shard_t *shard, llam_task_t *task) {
     return llam_shared_enqueue_locked(control, task);
 }
 
+static void llam_shared_dequeue_ready_locked(llam_shared_control_t *control, llam_task_t *task) {
+    llam_shared_capsule_t *capsule = task->async_preempt_task;
+    unsigned depth = atomic_load_explicit(&control->ready_depth, memory_order_relaxed);
+    if (capsule == NULL || !capsule->enqueued || depth == 0U || task != control->ready_head)
+        llam_shared_uncertain();
+    control->ready_head = task->queue_next;
+    if (control->ready_head != NULL) control->ready_head->queue_prev = NULL;
+    else control->ready_tail = NULL;
+    task->queue_next = NULL;
+    task->queue_prev = NULL;
+    capsule->enqueued = false;
+    /* A peer can dequeue under the group lock while the origin reads the
+     * preference outside it. The hint does not publish queue state. */
+    atomic_store_explicit(&control->prefer_origin, false, memory_order_relaxed);
+    atomic_store_explicit(&control->ready_depth, depth - 1U, memory_order_release);
+}
+
+static void llam_shared_transfer_debt_locked(llam_shared_capsule_t *capsule,
+                                             llam_shared_control_t *source,
+                                             llam_shared_control_t *target) {
+    if (atomic_fetch_add_explicit(&target->execution_debt, 1U, memory_order_relaxed) == UINT_MAX)
+        llam_shared_uncertain();
+    /* Keep a counted lifetime root throughout the change. The P lock pairs
+     * serialize all queue and bank changes across the two native workers. */
+    atomic_store_explicit(&capsule->origin, target, memory_order_release);
+    if (atomic_fetch_sub_explicit(&source->execution_debt, 1U, memory_order_release) == 0U)
+        llam_shared_uncertain();
+}
+
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+static bool llam_shared_migration_worker(const llam_shared_control_t *control) {
+    return control->registered && control->native_enabled && control->binding_live &&
+        (control->worker->role == LLAM_WORKER_ROLE_PRIMARY ||
+         control->worker->role == LLAM_WORKER_ROLE_MANAGED) &&
+        atomic_load_explicit(&control->start_phase, memory_order_acquire) == LLAM_SHARED_OPEN &&
+        atomic_load_explicit(&control->probe_phase, memory_order_acquire) == 2U;
+}
+
+static bool llam_shared_migration_ready(const llam_task_t *task, const llam_shared_capsule_t *capsule,
+                                         const llam_shared_control_t *target) {
+    if (!llam_shared_portable_task(task) || (task->flags & LLAM_TASK_FLAG_PINNED) != 0U ||
+        task->local_executor != NULL ||
+        atomic_load_explicit(&task->managed_dispatch_owner, memory_order_acquire) != NULL)
+        return false;
+    llam_shared_bank_t *ready = capsule->ready;
+    if (ready == NULL || ready->readers != 0U ||
+        atomic_load_explicit(&ready->phase, memory_order_acquire) != LLAM_ASYNC_BANK_READY)
+        return false;
+    const llam_shared_bank_t *other = &capsule->banks[ready == &capsule->banks[0] ? 1U : 0U];
+    if (other->readers != 0U ||
+        atomic_load_explicit(&other->phase, memory_order_acquire) != LLAM_ASYNC_BANK_FREE)
+        return false;
+#if LLAM_ASYNC_CONTEXT_SIGNAL
+    return llam_linux_arm64_async_migration_compatible(ready->native, target->probe_context);
+#else
+    return target->ops->restore_peer != NULL && target->ops->migration_profile != NULL &&
+        target->ops->migration_profile(ready->native) == target->migration_profile &&
+        memcmp(&capsule->signal_mask, &target->scheduler_mask, sizeof(sigset_t)) == 0;
+#endif
+}
+
+static bool llam_shared_peer_ready(const llam_shared_control_t *control) {
+    if (!control->registered || !control->native_enabled ||
+        control->worker->role == LLAM_WORKER_ROLE_NATIVE_AFFINE) return false;
+    for (size_t i = 0U; i < control->group->control_count; ++i) {
+        const llam_shared_control_t *source = &control->group[i];
+        if (source != control && atomic_load_explicit(&source->ready_depth, memory_order_acquire))
+            return true;
+    }
+    return false;
+}
+
+static llam_task_t *llam_shared_take_peer_ready_locked(llam_shared_control_t *target) {
+    if (!llam_shared_migration_worker(target) || target->pending_gate != NULL) return NULL;
+    for (size_t i = 0U; i < target->group->control_count; ++i) {
+        llam_shared_control_t *source = &target->group[i];
+        llam_task_t *task = source->ready_head;
+        if (source == target || task == NULL || !llam_shared_migration_worker(source)) continue;
+        llam_shared_capsule_t *capsule = task->async_preempt_task;
+        if (capsule == NULL || atomic_load_explicit(&capsule->origin, memory_order_acquire) != source)
+            llam_shared_uncertain();
+        if (!llam_shared_migration_ready(task, capsule, target)) continue;
+        /* The capture reader and old dispatch reservation have drained. The
+         * receiving M keeps the native payload and obtains its own restore
+         * ticket only after dispatch has acquired a P and published active G. */
+        llam_shared_dequeue_ready_locked(source, task);
+        llam_shared_transfer_debt_locked(capsule, source, target);
+        capsule->ready->migrated = true;
+        return task;
+    }
+    return NULL;
+}
+#endif
+
 llam_task_t *llam_async_preempt_take_ready(llam_shard_t *shard, bool fallback) {
     llam_shared_control_t *control = llam_shared_worker_control(g_llam_tls_worker);
     llam_shared_capsule_t *capsule;
     llam_task_t *task;
-    unsigned depth;
-    if (control == NULL || control->runtime != shard->runtime || atomic_load_explicit(&control->ready_depth, memory_order_acquire) == 0U) return NULL;
-    if (!fallback && !control->prefer_origin) {
-        control->prefer_origin = true;
+    if (control == NULL || control->runtime != shard->runtime) return NULL;
+    if (atomic_load_explicit(&control->ready_depth, memory_order_acquire) == 0U) {
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+        if (!fallback || !control->registered) return NULL;
+#else
+        return NULL;
+#endif
+    }
+    if (!fallback && !atomic_load_explicit(&control->prefer_origin, memory_order_relaxed)) {
+        atomic_store_explicit(&control->prefer_origin, true, memory_order_relaxed);
         return NULL;
     }
     llam_shared_lock(control);
@@ -1270,9 +1392,20 @@ llam_task_t *llam_async_preempt_take_ready(llam_shard_t *shard, bool fallback) {
         return NULL;
     }
     task = control->ready_head;
+#if LLAM_ASYNC_CONTEXT_MIGRATION && defined(LLAM_ENABLE_TEST_HOOKS)
+    if (task != NULL &&
+        atomic_load_explicit(&control->group->test_require_peer_restore, memory_order_acquire)) {
+        const llam_shared_capsule_t *test_capsule = task->async_preempt_task;
+        if (test_capsule->ready != NULL && !test_capsule->ready->migrated)
+            task = NULL;
+    }
+#endif
     if (task == NULL) {
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+        if (fallback) task = llam_shared_take_peer_ready_locked(control);
+#endif
         llam_shared_unlock(control);
-        return NULL;
+        return task;
     }
     if (control->registered) {
         llam_worker_t *reserved = atomic_load_explicit(&task->managed_dispatch_owner, memory_order_acquire);
@@ -1288,16 +1421,7 @@ llam_task_t *llam_async_preempt_take_ready(llam_shard_t *shard, bool fallback) {
         llam_shared_unlock(control);
         return NULL;
     }
-    depth = atomic_load_explicit(&control->ready_depth, memory_order_relaxed);
-    if (capsule == NULL || !capsule->enqueued || depth == 0U) llam_shared_uncertain();
-    control->ready_head = task->queue_next;
-    if (control->ready_head != NULL) control->ready_head->queue_prev = NULL;
-    else control->ready_tail = NULL;
-    task->queue_next = NULL;
-    task->queue_prev = NULL;
-    capsule->enqueued = false;
-    control->prefer_origin = false;
-    atomic_store_explicit(&control->ready_depth, depth - 1U, memory_order_release);
+    llam_shared_dequeue_ready_locked(control, task);
     llam_shared_unlock(control);
     return task;
 }
@@ -1309,6 +1433,24 @@ static bool llam_shared_portable_task(const llam_task_t *task) {
     return task->managed_catalog != NULL &&
         task->managed_execution_class == LLAM_MANAGED_EXECUTION_PORTABLE;
 }
+
+#if LLAM_ASYNC_CONTEXT_SIGNAL
+void llam_async_shared_rebind_scheduler_run(llam_worker_t *worker) {
+    llam_shared_control_t *control = llam_shared_worker_control(worker);
+    if (control == NULL || !control->native_enabled) return;
+    llam_async_signal_binding_t *binding = control->native_binding;
+    uint64_t run = atomic_load_explicit(&worker->run_generation, memory_order_acquire);
+    if (worker != g_llam_tls_worker || control->scheduler != g_llam_tls_scheduler_ctx ||
+        binding == NULL || run == 0U ||
+        atomic_load_explicit(&worker->preempt_disable_depth, memory_order_acquire) != 1U ||
+        atomic_load_explicit(&binding->scheduler_run, memory_order_relaxed) == 0U) llam_shared_uncertain();
+
+    /* Foreign return renewed the execution tuple on this M. The saved
+     * scheduler frame, mask and errno still belong to the same activation.
+     * Publish its new generation before the caller reopens capture admission. */
+    atomic_store_explicit(&binding->scheduler_run, run, memory_order_release);
+}
+#endif
 
 static __attribute__((noinline)) void llam_shared_before_dispatch(llam_shared_control_t *control,
                                          llam_shared_capsule_t *capsule,
@@ -1333,6 +1475,19 @@ static __attribute__((noinline)) void llam_shared_before_dispatch(llam_shared_co
         llam_shared_uncertain();
 }
 
+static LLAM_NO_FIBER_SANITIZER void llam_shared_enter_context(
+    llam_shared_control_t *control, llam_shared_bank_t *bank, llam_ctx_t *scheduler, llam_task_t *task) {
+#if LLAM_SANITIZER_FIBERS
+    llam_sanitizer_async_dispatch(task, bank != NULL);
+    llam_task_restore_errno(task);
+#endif
+    if (bank != NULL) control->ops->save_gate(scheduler, &bank->phase);
+    else llam_ctx_switch(scheduler, &task->ctx);
+#if LLAM_SANITIZER_FIBERS
+    llam_sanitizer_async_arrival(task);
+#endif
+}
+
 /* Keep bank/transaction work out of the ordinary cooperative save frame. */
 static __attribute__((noinline)) bool llam_shared_resume(llam_shared_control_t *control, llam_shared_capsule_t *capsule,
                                  llam_ctx_t *scheduler, llam_task_t *task) {
@@ -1354,7 +1509,7 @@ static __attribute__((noinline)) bool llam_shared_resume(llam_shared_control_t *
     atomic_store_explicit(&control->urgent_service, true, memory_order_release);
     llam_shared_unlock(control);
     llam_shared_notify_controller(control);
-    control->ops->save_gate(scheduler, &bank->phase);
+    llam_shared_enter_context(control, bank, scheduler, task);
     return true; /* Only a genuine G→M return can reach this live native frame. */
 }
 
@@ -1454,7 +1609,7 @@ void llam_async_shared_switch_scheduler_to_task(llam_ctx_t *scheduler,
 #endif
     llam_task_restore_errno(task);
     if (capsule->ready == NULL || !llam_shared_resume(control, capsule, scheduler, task))
-        llam_ctx_switch(scheduler, &task->ctx);
+        llam_shared_enter_context(control, NULL, scheduler, task);
     if (!portable_mask || atomic_load_explicit(&control->native_return_active, memory_order_acquire))
         llam_shared_arrival(control, capsule, task, portable_mask);
 }
@@ -1706,6 +1861,9 @@ static bool llam_shared_control_stats(const llam_shared_control_t *control, llam
 #if defined(LLAM_ENABLE_TEST_HOOKS)
     out->scheduler_error_checks = atomic_load_explicit(&control->scheduler_error_checks, memory_order_acquire);
 #endif
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+    out->cross_worker_restores = atomic_load_explicit(&control->cross_worker_restores, memory_order_acquire);
+#endif
     return true;
 }
 
@@ -1731,6 +1889,7 @@ bool llam_async_shared_stats(const llam_runtime_t *runtime, llam_async_shared_st
         out->requests += item.requests;
         out->captures += item.captures;
         out->restores += item.restores;
+        out->cross_worker_restores += item.cross_worker_restores;
         out->witnesses += item.witnesses;
         out->retire_depth += item.retire_depth;
         out->finalizer_depth += item.finalizer_depth;
@@ -1765,6 +1924,14 @@ size_t llam_async_shared_test_events(const llam_runtime_t *runtime,
                                      llam_async_shared_event_t *events, size_t capacity) {
     return llam_async_shared_profile_events(runtime, events, capacity);
 }
+
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+void llam_async_shared_test_require_peer_restore(llam_runtime_t *runtime) {
+    llam_shared_control_t *group = llam_shared_control(runtime);
+    if (group == NULL) llam_shared_uncertain();
+    atomic_store_explicit(&group->test_require_peer_restore, true, memory_order_release);
+}
+#endif
 
 void llam_async_shared_test_scheduler_error(const llam_task_t *task, int expected) {
     int observed = llam_thread_errno_load();
@@ -1899,6 +2066,12 @@ static void llam_shared_probe_binding(llam_shared_control_t *control) {
         atomic_store_explicit(&control->start_error, error != 0 ? error : ENOTSUP, memory_order_release);
         atomic_store_explicit(&control->start_phase, LLAM_SHARED_ABORTED, memory_order_release);
     }
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+    else {
+        if (control->ops->migration_profile != NULL)
+            control->migration_profile = control->ops->migration_profile(control->probe_context);
+    }
+#endif
     atomic_store_explicit(&control->probe_phase, result == 0 ? 2U : 3U, memory_order_release);
     llam_kick_shard(llam_shared_shard(control)); /* Final binding use before close can enter. */
     llam_shared_unlock(control);
@@ -1919,6 +2092,16 @@ uint64_t llam_async_shared_effective_quantum(const llam_runtime_t *runtime) {
 
 
 #if LLAM_ASYNC_CONTEXT_SIGNAL
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+static void llam_shared_signal_capture_diagnostic(const llam_async_signal_binding_t *binding, int error) {
+    static atomic_uint samples;
+    if (getenv("LLAM_TEST_ASYNC_CAPTURE_DIAGNOSTICS") == NULL || atomic_fetch_add(&samples, 1U) >= 8U) return;
+    fprintf(stderr, "signal capture refused: error=%d flags=%llx records=%x:%u,%x:%u\n", error,
+            (unsigned long long)binding->refusal.pstate, binding->refusal.first_record[0],
+            binding->refusal.first_record[1], binding->refusal.second_record[0], binding->refusal.second_record[1]);
+}
+#endif
+
 static void llam_shared_signal_complete(llam_shared_control_t *control,
                                         const llam_async_signal_result_t *result) {
     llam_shared_bank_t *bank = result->request.bank;
@@ -1934,6 +2117,10 @@ static void llam_shared_signal_complete(llam_shared_control_t *control,
 #endif
         return; /* Bank reader remains until READY handoff or exact OBSERVED. */
     }
+#if defined(LLAM_ENABLE_TEST_HOOKS)
+    if (kind == LLAM_ASYNC_SIGNAL_CAPTURE)
+        llam_shared_signal_capture_diagnostic(control->native_binding, result->error);
+#endif
     llam_shared_lock(control);
     if (kind == LLAM_ASYNC_SIGNAL_CAPTURE && control->capture_op == bank) {
         atomic_fetch_add_explicit(&llam_shared_shard(control)->metrics.async_preempt_deferred_unsafe,
@@ -2106,6 +2293,9 @@ static enum llam_shared_action llam_shared_choose_locked(
             bank->capture_g_run = atomic_load_explicit(&task->run_generation, memory_order_acquire);
             bank->capture_m_run = atomic_load_explicit(&worker->run_generation, memory_order_acquire);
             bank->ticket = ticket;
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+            bank->migrated = false;
+#endif
 #if defined(LLAM_ENABLE_TEST_HOOKS) || defined(LLAM_ENABLE_ASYNC_PROFILE)
             bank->requested_ns = now_ns;
 #endif
@@ -2163,7 +2353,8 @@ int llam_async_shared_test_capture_admission(llam_task_t *task) {
 #endif
 
 #if !LLAM_ASYNC_CONTEXT_SIGNAL
-static void llam_shared_native_transaction(
+/* Suspended targets can own compiler-rt locks even on a capture refusal. */
+static LLAM_NO_FIBER_SANITIZER void llam_shared_native_transaction(
     llam_shared_control_t *control, llam_shared_bank_t *bank, enum llam_shared_action action) {
     llam_shard_t *shard = llam_shared_shard(control);
     void *snapshot = action == LLAM_SHARED_CAPTURE ? bank->native : control->probe_context;
@@ -2225,8 +2416,16 @@ static void llam_shared_native_transaction(
             goto resume;
         }
         atomic_store_explicit(&bank->phase, LLAM_ASYNC_BANK_RESTORING, memory_order_release);
-        if (control->ops->restore(control->native_binding, bank->native) != 0) llam_shared_uncertain();
+        int (*restore)(void *, const void *) = control->ops->restore;
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+        if (bank->migrated) restore = control->ops->restore_peer;
+#endif
+        if (restore == NULL || restore(control->native_binding, bank->native) != 0) llam_shared_uncertain();
         atomic_fetch_add_explicit(&control->restores, 1U, memory_order_relaxed);
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+        if (bank->migrated)
+            atomic_fetch_add_explicit(&control->cross_worker_restores, 1U, memory_order_relaxed);
+#endif
         atomic_fetch_add_explicit(&shard->metrics.async_preempt_resumes, 1U, memory_order_relaxed);
         resume_ok = true;
         llam_shared_event(control, LLAM_ASYNC_SHARED_TEST_RESTORE, bank);
@@ -2462,8 +2661,13 @@ static llam_task_t *llam_shared_managed_take_fast(llam_worker_t *worker,
                                                  llam_processor_t *processor,
                                                  bool fallback, void *data) {
     const llam_shared_control_t *control = worker->async_preempt_control;
-    if (control != NULL && atomic_load_explicit(&control->ready_depth, memory_order_acquire) == 0U)
+    if (control != NULL && atomic_load_explicit(&control->ready_depth, memory_order_acquire) == 0U) {
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+        if (fallback && llam_shared_peer_ready(control))
+            return llam_shared_managed_take(worker, processor, fallback, data);
+#endif
         return NULL; /* A later publication retains its root and wakeup. */
+    }
     return llam_shared_managed_take(worker, processor, fallback, data);
 }
 
@@ -2493,11 +2697,7 @@ static bool llam_shared_managed_accept(llam_worker_t *worker, llam_processor_t *
              * No bank/reader remains. All P pairs exclude native admission and
              * queue mutation while this lifetime root changes M; this is not
              * an execution grant, which the scheduler must reserve afterward. */
-            if (atomic_fetch_add_explicit(&control->execution_debt, 1U, memory_order_relaxed) == UINT_MAX)
-                llam_shared_uncertain();
-            atomic_store_explicit(&capsule->origin, control, memory_order_release);
-            if (atomic_fetch_sub_explicit(&origin->execution_debt, 1U, memory_order_release) == 0U)
-                llam_shared_uncertain();
+            llam_shared_transfer_debt_locked(capsule, origin, control);
             llam_shared_unlock(control);
             return true;
         }

@@ -158,7 +158,7 @@ std::string symbolName(const Twine &Name, const DataLayout &DL) {
 // opcode never becomes SAFE because it happens to lack LLVM's call flag.
 bool ordinaryOpcode(StringRef Name, bool Arm) {
     static const Regex ArmProfile(
-        "^((ADD|ADDS|SUB|SUBS)[WX](ri|rs|rx)|"
+        "^((ADD|ADDS|SUB|SUBS)[WX](ri|rs|rx|rx64)|"
         "(AND|ANDS|ORR|EOR|BIC|ORN|EON)[WX](ri|rs)|"
         "(LSLV|LSRV|ASRV|RORV)[WX]r|(UBFM|SBFM|BFM)[WX]ri|EXTR[WX]rri|"
         "(MADD|MSUB)[WX]rrr|(SMADDL|UMADDL|SMSUBL|UMSUBL)rrr|"
@@ -171,16 +171,32 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "LDR(SW|SBW|SBX|SHW|SHX)(ui|roW|roX)|"
         "LDUR(SW|SBW|SBX|SHW|SHX)i|"
         "(LDP|STP)(W|X|S|D|Q)(i|pre|post)|"
+        "LDPSW(i|pre|post)|"
+        "(LD1|ST1)i(8|16|32|64)(_POST)?|"
         "(LDAR|STLR)(B|H|W|X)|(LDADD|LDCLR|LDEOR|LDSET|SWP|CAS)(A|L|AL)?[BHWX]|"
-        "ADR|ADRP|B|Bcc|CB(NZ|Z)[WX]|TB(NZ|Z)[WX]|HINT|"
+        "ADR|ADRP|B|Bcc|CB(NZ|Z)[WX]|TB(NZ|Z)[WX]|HINT|XPACI|XPACLRI|"
         "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN|FMAXNM|FMINNM|FNMUL)[SD]rr|"
-        "(FABS|FNEG|FSQRT)[SD]r|FMOV[SD](r|i)|FMOV[WX][SD]r|FMOV[SD][WX]r|"
-        "(FCMP|FCMPE)[SD](rr|ri)|FCSEL[SD]rrr|FCVT[SD][SD]r|"
+        "(FABS|FNEG|FSQRT)[SD]r|FMOV[SD](r|i|0)|FMOV[WX][SD]r|FMOV[SD][WX]r|"
+        "(FCMP|FCMPE)[SD](rr|ri)|(FCCMP|FCCMPE)[SD]rr|FCSEL[SD]rrr|FCVT[SD][SD]r|"
         "(SCVTF|UCVTF)[SD][WX]ri|(FCVTZS|FCVTZU)[WX][SD]r|"
         "(FMADD|FMSUB|FNMADD|FNMSUB)[SD]rrr|"
-        "(ADD|SUB|MUL|AND|ORR|EOR|BIC|CMEQ|CMGT|CMHI|SMAX|SMIN|UMAX|UMIN)"
+        "(ADD|SUB|MUL|NEG|AND|ORR|EOR|BIC|CMEQ|CMGT|CMGE|CMHI|CMHS|CMTST|SMAX|SMIN|UMAX|UMIN)"
         "v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)|"
-        "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN)v(2f32|4f32|2f64)|"
+        "(SQADD|SQSUB|UQADD|UQSUB)v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)|"
+        "(BSL|BIT|BIF)v(8i8|16i8)|"
+        "(UMAXV|UMINV)v(8i8|16i8|4i16|8i16|4i32)v?|"
+        "(CMEQ|CMGT|CMGE|CMLT|CMLE)v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)rz|"
+        "SHLv(8i8|16i8|4i16|8i16|2i32|4i32|2i64)_shift|"
+        "(USHL|SSHL)v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)|"
+        "(USHLL|SSHLL)(v|v2)(8i8|16i8|4i16|8i16|2i32|4i32)_shift|"
+        "(SMULL|UMULL)v((8|16)i8_v8i16|(4|8)i16_v4i32|(2|4)i32_v2i64)|"
+        "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN|FCMEQ|FCMGT|FCMGE)v(2f32|4f32|2f64)|"
+        "(FABS|FNEG|FSQRT)v(2f32|4f32|2f64)|"
+        "(FCMEQ|FCMGT|FCMGE|FCMLT|FCMLE)v(2f32|4f32|2f64)rz|"
+        "FMULv(1i32|1i64|2f32|4f32|2f64)_indexed|"
+        "(CNT|NOT)v(8i8|16i8)|(REV16|REV32|REV64)v(8i8|16i8|4i16|8i16|2i32|4i32)|"
+        "(XTN|SQXTN|UQXTN|SQXTUN)(v|v2)(8i8|16i8|4i16|8i16|2i32|4i32)|"
+        "(UZP|ZIP|TRN)[12]v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)|"
         "(DUP|INS|UMOV|SMOV|EXT|MOVI|MVNI|ADDV|ADDP|UADDLV|SADDLV)[A-Za-z0-9_]*|"
         "COPY|KILL|IMPLICIT_DEF)$");
     static const Regex X86Profile(
@@ -199,7 +215,30 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
     return (Arm ? ArmProfile : X86Profile).match(Name);
 }
 
-bool forbiddenRegister(const MachineInstr &MI, const TargetRegisterInfo &TRI, bool Arm) {
+bool sanitizerTrap(const MachineInstr &MI, StringRef Name, bool Arm) {
+    if (!Arm) return Name == "UBSAN_UD1";
+    if (Name != "BRK" || !MI.getOperand(0).isImm()) return false;
+    int64_t Immediate = MI.getOperand(0).getImm();
+    return Immediate == 1 || (Immediate >= 0x5500 && Immediate <= 0x55ff);
+}
+
+// The Win64 unwinder needs a real instruction at the hardware return PC of a
+// trailing call. LLVM inserts INT3 after a noreturn call for that purpose.
+bool windowsNoreturnPadding(const MachineInstr &MI, StringRef Name, const Triple &T) {
+    if (!T.isOSWindows() || Name != "INT3") return false;
+    const MachineInstr *Previous = MI.getPrevNode();
+    while (Previous != nullptr && Previous->isMetaInstruction()) Previous = Previous->getPrevNode();
+    if (Previous == nullptr || !Previous->isCall()) return false;
+    for (const MachineOperand &Operand : Previous->operands()) {
+        if (!Operand.isGlobal()) continue;
+        const auto *Callee = dyn_cast<Function>(Operand.getGlobal());
+        if (Callee != nullptr) return Callee->doesNotReturn();
+    }
+    return false;
+}
+
+bool forbiddenRegister(const MachineInstr &MI, const TargetRegisterInfo &TRI,
+                       bool Arm, bool Linux) {
     for (const MachineOperand &Operand : MI.operands()) {
         if (!Operand.isReg() || !Operand.getReg()) continue;
         Register Reg = Operand.getReg();
@@ -210,8 +249,10 @@ bool forbiddenRegister(const MachineInstr &MI, const TargetRegisterInfo &TRI, bo
         // operation; runtime capability admission separately rejects active CET.
         if (!Arm && Name == "SSP" && Operand.isImplicit() && (MI.isCall() || MI.isReturn())) continue;
         if (Arm) {
+            // Linux restores all 31 GPRs from its kernel signal frame.
+            // Darwin and Windows reserve X18 for the platform.
             if (Name.starts_with("Z") || Name.starts_with("P") || Name == "FFR" ||
-                Name == "ZA" || Name == "X18" || Name == "W18") return true;
+                Name == "ZA" || (!Linux && (Name == "X18" || Name == "W18"))) return true;
         } else if (Name.starts_with("YMM") || Name.starts_with("ZMM") ||
                    Name.starts_with("K") || Name.starts_with("TMM") ||
                    Name.starts_with("ST") || Name == "FS" || Name == "GS" ||
@@ -295,14 +336,20 @@ public:
                             Name.contains("LDXP") || Name.contains("STXP"))) {
                     Failure = "live exclusive reservation";
                 }
-                if (MI.isInlineAsm() || forbiddenRegister(MI, TRI, Arm)) Failure = Name.str();
+                // Darwin's returnaddress lowering strips pointer tags without
+                // reading an authentication key. Keep the opcode on that profile.
+                if (MI.isInlineAsm() || forbiddenRegister(MI, TRI, Arm, T.isOSLinux()) ||
+                    (Name == "XPACI" && !T.isOSDarwin())) Failure = Name.str();
                 if (MI.isCall()) {
                     const Function *Target = nullptr;
                     for (const MachineOperand &O : MI.operands()) {
                         if (O.isGlobal()) Target = dyn_cast<Function>(O.getGlobal());
                     }
                     if (callEffect(Target) == LLAM_LLPM2_EFFECT_UNKNOWN) Failure = "unknown native call";
-                } else if (!MI.isReturn() && !ordinaryOpcode(Name, Arm)) Failure = Name.str();
+                } else if (!MI.isReturn() && !sanitizerTrap(MI, Name, Arm) &&
+                           !windowsNoreturnPadding(MI, Name, T) && !ordinaryOpcode(Name, Arm)) {
+                    Failure = Name.str();
+                }
                 if (Arm && (Name.starts_with("LDADD") || Name.starts_with("LDCLR") ||
                     Name.starts_with("LDEOR") || Name.starts_with("LDSET") ||
                     Name.starts_with("SWP") || Name.starts_with("CAS"))) ISA |= LLAM_LLPM2_ISA_LSE;
@@ -310,8 +357,8 @@ public:
         }
         if (Class != LLAM_LLPM2_LEGACY && !Failure.empty()) {
             if (std::getenv("LLAM_MANAGED_REQUIRED") != nullptr) {
-                report_fatal_error(Twine("LLAM final-machine state is unqualified in ") +
-                                   F.getName() + ": " + Failure);
+                reportFatalUsageError(Twine("LLAM final-machine state is unqualified in ") +
+                                      F.getName() + ": " + Failure);
             }
             Class = LLAM_LLPM2_LEGACY;
             Effects |= 1U << LLAM_LLPM2_EFFECT_UNKNOWN;
@@ -347,6 +394,8 @@ public:
                     Kind = LLAM_LLPM2_UNSAFE_STACK;
                 } else if (MI.isReturn()) Kind = LLAM_LLPM2_UNSAFE_NATIVE_ENTRY;
                 else if (MI.isCall()) Kind = LLAM_LLPM2_UNSAFE_FOREIGN;
+                else if (sanitizerTrap(MI, TII.getName(MI.getOpcode()), Arm) ||
+                         windowsNoreturnPadding(MI, TII.getName(MI.getOpcode()), T)) Kind = LLAM_LLPM2_UNSAFE_NO_PREEMPT;
                 if (Class != LLAM_LLPM2_LEGACY) Ranges.push_back({Begin, After, Kind});
                 if (MI.isCall() && Class != LLAM_LLPM2_LEGACY) {
                     const Function *Target = nullptr;
@@ -484,6 +533,12 @@ public:
 
         std::string Assembly;
         raw_string_ostream OS(Assembly);
+        const bool MachCallReferences = T.isOSDarwin() && !Arm &&
+            llvm::any_of(Calls, [](const CallRecord &Call) {
+                return !Call.Target.empty() && !(Call.Flags & LLAM_LLPM2_CALL_INDIRECT);
+            });
+        const unsigned AddressMode = MachCallReferences ? LLAM_LLPM2_ADDRESS_MACH_CALLREF :
+            T.isOSWindows() ? LLAM_LLPM2_ADDRESS_PE_RVA : 0U;
         const bool EmitAnchor = !AnchorEmitted;
         StringRef Build = F.getFnAttribute("llam.managed.build").getValueAsString();
         if (Build.size() != 32U) report_fatal_error("LLAM invalid build identity");
@@ -507,7 +562,7 @@ public:
            << ((std::getenv("LLAM_MANAGED_REQUIRED") != nullptr ? LLAM_LLPM2_REQUIRED : 0U) |
                LLAM_LLPM2_MACHINE_VERIFIED | LLAM_LLPM2_IMMUTABLE_TEXT | LLAM_LLPM2_IMAGE_ANCHOR |
                (Bindings != nullptr ? LLAM_LLPM2_GUARD_BINDINGS : 0U)) << ','
-           << (T.isOSWindows() ? 1 : 0) << "\n.byte ";
+           << AddressMode << "\n.byte ";
         for (unsigned I = 0U; I < 16U; ++I) {
             unsigned Byte;
             if (Build.substr(I * 2U, 2U).getAsInteger(16, Byte)) report_fatal_error("LLAM invalid build identity");
@@ -557,7 +612,16 @@ public:
             Address(Call.Begin->getName());
             Address(Call.End->getName());
             if (Call.Target.empty()) OS << ".quad 0\n";
-            else Address(Call.Target);
+            else if (MachCallReferences && !(Call.Flags & LLAM_LLPM2_CALL_INDIRECT)) {
+                // X86 Mach-O cannot subtract a location from an undefined symbol.
+                // Carry the target through a branch relocation in a text section.
+                const auto *Temporary = Context.createNamedTempSymbol("llam_callee");
+                const auto *Reference = Context.createLinkerPrivateSymbol(Temporary->getName());
+                Address(Reference->getName());
+                OS << ".section __TEXT," LLAM_LLPM2_MACH_CALLREF_SECTION ",regular,pure_instructions\n"
+                   << Reference->getName() << ":\ncallq " << Call.Target
+                   << "\n.section __TEXT,__llam_managed,regular\n";
+            } else Address(Call.Target);
             OS << ".quad " << Call.Type << ',' << Call.Contract << '\n';
         }
         if (!T.isOSDarwin() && !T.isOSWindows()) {
@@ -573,8 +637,7 @@ public:
             OS << ".text\n";
         }
         else OS << ".popsection\n";
-        // Section directives emit no text. Keep the carrier before terminators
-        // so the labelled MIR remains valid even with machine verification on.
+        // Keep this out-of-line section data before terminators in the MIR.
         BuildMI(Last, Last.begin(), DebugLoc(), TII.get(TargetOpcode::INLINEASM))
             .addExternalSymbol(MF.createExternalSymbolName(Assembly))
             .addImm(InlineAsm::Extra_HasSideEffects);

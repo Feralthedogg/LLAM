@@ -132,6 +132,17 @@ void llam_task_restore_errno(const llam_task_t *task);
 void llam_switch_task_to_scheduler(llam_task_t *task, llam_ctx_t *scheduler_ctx);
 void llam_switch_scheduler_to_task(llam_ctx_t *scheduler_ctx, llam_task_t *task);
 void llam_switch_task_to_task(llam_task_t *from, llam_task_t *to);
+#if LLAM_SANITIZER_FIBERS
+bool llam_sanitizer_fiber_task(const llam_task_t *task);
+void llam_sanitizer_fiber_switch_tasks(llam_task_t *from, llam_task_t *to);
+void llam_sanitizer_async_dispatch(llam_task_t *task, bool restore);
+void llam_sanitizer_async_arrival(llam_task_t *task);
+#endif
+#if LLAM_ASAN_FIBERS
+void llam_asan_fiber_enter_task(llam_task_t *task);
+#elif LLAM_TSAN_FIBERS
+void llam_tsan_fiber_reclaim(llam_task_t *task);
+#endif
 
 #ifndef LLAM_NO_SANITIZE_THREAD
 #ifndef __has_feature
@@ -189,6 +200,10 @@ static inline void llam_switch_task_to_task_hot(llam_task_t *from, llam_task_t *
                                                 int saved_errno) {
     from->saved_errno = saved_errno;
     llam_thread_errno_store(to->saved_errno);
+#if LLAM_SANITIZER_FIBERS
+    if (llam_sanitizer_fiber_task(from)) llam_sanitizer_fiber_switch_tasks(from, to);
+    else
+#endif
     llam_ctx_switch(&from->ctx, &to->ctx);
     llam_thread_errno_store(from->saved_errno);
 }
@@ -412,6 +427,10 @@ int llam_async_preempt_register_safe_range(llam_runtime_t *runtime,
 int llam_async_preempt_enable_runtime(llam_runtime_t *runtime);
 void llam_async_preempt_shutdown_runtime(llam_runtime_t *runtime);
 int llam_async_preempt_worker_ready(llam_worker_t *worker);
+#if defined(LLAM_ENABLE_TEST_HOOKS) && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT) && LLAM_PLATFORM_LINUX && LLAM_ARCH_X86_64
+void llam_linux_test_require_peer_restore(llam_runtime_t *runtime);
+uint64_t llam_linux_test_peer_restores(const llam_runtime_t *runtime);
+#endif
 bool llam_async_preempt_prepare_request(
     llam_worker_t *worker,
     llam_task_t *task,
@@ -482,6 +501,8 @@ int llam_wake_handle_wait_ns(int fd, int timeout_ms, uint64_t timeout_ns);
  */
 llam_block_job_t *llam_block_job_alloc(llam_runtime_t *rt);
 void llam_block_job_release(llam_runtime_t *rt, llam_block_job_t *job);
+int llam_blocking_submit_detached(llam_runtime_t *rt, llam_blocking_fn fn,
+                                   void *arg, void (*complete)(void *, int));
 int llam_consume_task_wake_error(llam_task_t *task);
 llam_runtime_t *llam_runtime_default_storage(void);
 typedef void (*llam_runtime_live_iter_fn)(llam_runtime_t *rt, void *arg);

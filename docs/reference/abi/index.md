@@ -7,20 +7,24 @@ implementations may rely on when loading LLAM dynamically.
 
 LLAM exposes one stable public ABI family: public symbols declared in
 `include/llam/runtime.h`, `include/llam/io.h`, `include/llam/managed.h`, and
-`include/llam/scope.h` (ABI 2.5+) and `include/llam/executor.h` (development ABI 2.6).
+`include/llam/scope.h` (ABI 2.5+) and `include/llam/executor.h` (ABI 2.6+).
 
 All other non-static implementation symbols are private even if a platform
 linker happens to export them. Language runtimes must bind only documented
 public symbols.
 
-The development tree public ABI version is (published 3.0.0 archives remain ABI 2.4):
+LLAM 3.0.1 exposes ABI 2.7. The 3.0.0 archives expose ABI 2.4.
 
 ```text
-LLAM_VERSION         = 3.0.0
+LLAM_VERSION         = 3.0.1
 LLAM_ABI_VERSION_MAJOR = 2
-LLAM_ABI_VERSION_MINOR = 6
+LLAM_ABI_VERSION_MINOR = 7
 LLAM_ABI_VERSION       = (major << 16) | minor
 ```
+
+ABI 2.7 adds `llam_task_group_spawn_result_ex` with the status returned directly
+and extends task-owned locals to qualified portable managed tasks. It also adds
+reader/writer locks, filesystem operations, and child status and capture.
 
 ABI 2.6 adds cancellation-shielded borrowed group drain, short nested no-preemption
 regions and shared local executors. `llam_spawn_opts_t` grows from 32 to 40 bytes

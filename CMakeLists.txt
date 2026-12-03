@@ -20,10 +20,10 @@ if(CMAKE_SYSTEM_NAME MATCHES "^(FreeBSD|OpenBSD|NetBSD|DragonFly)$" OR
     message(FATAL_ERROR "BSD support ended in LLAM 3.0.0; use versioned 2.x sources/tooling for legacy BSD builds.")
 endif()
 
-project(llam VERSION 3.0.0 LANGUAGES C ASM)
+project(llam VERSION 3.0.1 LANGUAGES C ASM)
 
 set(LLAM_ABI_VERSION_MAJOR 2)
-set(LLAM_ABI_VERSION_MINOR 6)
+set(LLAM_ABI_VERSION_MINOR 7)
 set(LLAM_LIBRARY_VERSION "${PROJECT_VERSION}")
 
 include(GNUInstallDirs)
@@ -41,19 +41,21 @@ endif()
 option(LLAM_ENABLE_WINDOWS_BACKEND "Enable the native Windows 10/11 backend when building on Windows" ON)
 set(LLAM_NATIVE_ASYNC_DEFAULT OFF)
 if((CMAKE_SYSTEM_NAME STREQUAL "Linux" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|aarch64|arm64") OR
-   (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64" AND
-    (NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES MATCHES "^(aarch64|arm64)$")) OR
+   (CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND CMAKE_SYSTEM_PROCESSOR MATCHES "aarch64|arm64|x86_64|amd64" AND
+    (NOT CMAKE_OSX_ARCHITECTURES OR CMAKE_OSX_ARCHITECTURES MATCHES "^(aarch64|arm64|x86_64|amd64)$")) OR
    (CMAKE_SYSTEM_NAME STREQUAL "Windows" AND CMAKE_SYSTEM_PROCESSOR MATCHES "x86_64|amd64|AMD64" AND
-    CMAKE_C_COMPILER_ID STREQUAL "GNU"))
+    CMAKE_C_COMPILER_ID MATCHES "^(GNU|MSVC)$"))
     set(LLAM_NATIVE_ASYNC_DEFAULT ON)
 endif()
 option(LLAM_EXPERIMENTAL_ASYNC_PREEMPT
-    "Build native async backends; explicit ON also enables experimental platform adapters" ${LLAM_NATIVE_ASYNC_DEFAULT})
-set(LLAM_MANAGED_TOOLING "off" CACHE STRING "Build LLVM 23.1.2 managed C tooling (off, auto, required)")
+    "Build native async backends on supported targets" ${LLAM_NATIVE_ASYNC_DEFAULT})
+set(LLAM_MANAGED_TOOLING "off" CACHE STRING "Build LLVM 23.1 managed C tooling (off, auto, required)")
 set_property(CACHE LLAM_MANAGED_TOOLING PROPERTY STRINGS off auto required)
 if(NOT LLAM_MANAGED_TOOLING MATCHES "^(off|auto|required)$")
     message(FATAL_ERROR "LLAM_MANAGED_TOOLING must be off, auto, or required")
 endif()
+option(LLAM_MANAGED_VERIFY_STATIC_LLVM
+    "Link the native verifier to the LLVM component libraries" OFF)
 option(LLAM_WINDOWS_ASYNC_SCHEDULER_ORACLE
     "Build the test-only Windows x64 native scheduler async-restore oracle" OFF)
 set(LLAM_PREEMPT_TOOLING "off" CACHE STRING
@@ -151,6 +153,7 @@ set(LLAM_RUNTIME_SOURCES
     src/core/registry/registry.c
     src/core/sync/mutex_lifecycle.c
     src/core/sync/mutex.c
+    src/core/sync/rwlock.c
     src/core/base/names.c
     src/core/sched/norm_queue_depth.c
     src/core/sched/norm_queue.c
@@ -235,6 +238,9 @@ set(LLAM_RUNTIME_SOURCES
     src/io/buffer/buffer_registry.c
     src/io/api/blocking_file_ops.c
     src/io/api/blocking_wrappers.c
+    src/io/api/filesystem.c
+    src/io/api/bounded_file.c
+    src/io/api/process.c
     src/io/api/datagram.c
     src/io/api/handle_positional.c
     src/io/api/owned.c
@@ -329,7 +335,7 @@ if(NOT LLAM_MANAGED_TOOLING STREQUAL "off")
     check_language(CXX)
     if(CMAKE_CXX_COMPILER)
         enable_language(CXX)
-        find_package(LLVM 23.1.2 EXACT CONFIG QUIET)
+        find_package(LLVM 23.1.2 CONFIG QUIET)
         if(LLVM_FOUND)
             set(LLAM_MANAGED_PASS_SOURCES
                 tools/preempt/llam_managed_pass.cpp
@@ -337,14 +343,18 @@ if(NOT LLAM_MANAGED_TOOLING STREQUAL "off")
             if(TARGET LLVM)
                 add_library(llam_managed_pass MODULE ${LLAM_MANAGED_PASS_SOURCES})
                 target_link_libraries(llam_managed_pass PRIVATE LLVM)
-            elseif(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND LLVM_ENABLE_PLUGINS)
-                # Official ELF tools may link LLVM statically and export their
+            elseif(UNIX AND LLVM_ENABLE_PLUGINS)
+                # Official tools may link LLVM statically and export their
                 # plugin API. Use LLVM's module rules without embedding a second
                 # LLVM registry in the plugin.
                 list(APPEND CMAKE_MODULE_PATH "${LLVM_CMAKE_DIR}")
                 include(AddLLVM)
                 add_llvm_library(llam_managed_pass MODULE BUILDTREE_ONLY
                     ${LLAM_MANAGED_PASS_SOURCES})
+                if(APPLE)
+                    target_link_options(llam_managed_pass PRIVATE "LINKER:-undefined,dynamic_lookup")
+                    set_target_properties(llam_managed_pass PROPERTIES SUFFIX "${CMAKE_SHARED_MODULE_SUFFIX}")
+                endif()
             endif()
         endif()
         if(TARGET llam_managed_pass)
@@ -353,16 +363,26 @@ if(NOT LLAM_MANAGED_TOOLING STREQUAL "off")
             target_include_directories(llam_managed_pass SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
             separate_arguments(LLAM_MANAGED_LLVM_DEFINITIONS NATIVE_COMMAND "${LLVM_DEFINITIONS}")
             target_compile_options(llam_managed_pass PRIVATE ${LLAM_MANAGED_LLVM_DEFINITIONS})
+            if(DEFINED LLVM_ENABLE_RTTI AND NOT LLVM_ENABLE_RTTI)
+                # The pass subclasses LLVM classes whose RTTI is absent in this build.
+                if(MSVC)
+                    target_compile_options(llam_managed_pass PRIVATE /GR-)
+                else()
+                    target_compile_options(llam_managed_pass PRIVATE -fno-rtti)
+                endif()
+            endif()
             set(LLAM_MANAGED_PLUGIN_ACTIVE TRUE)
+            file(GENERATE OUTPUT "$<TARGET_FILE:llam_managed_pass>.llvm-version"
+                CONTENT "${LLVM_PACKAGE_VERSION}\n")
             find_program(LLAM_MANAGED_LLC llc HINTS ${LLVM_TOOLS_BINARY_DIR} NO_DEFAULT_PATH)
             if(NOT LLAM_MANAGED_LLC)
-                message(FATAL_ERROR "Managed tooling needs LLVM 23.1.2 llc")
+                message(FATAL_ERROR "Managed tooling needs llc matching LLVM ${LLVM_PACKAGE_VERSION}")
             endif()
         endif()
     endif()
     if(NOT LLAM_MANAGED_PLUGIN_ACTIVE)
         if(LLAM_MANAGED_TOOLING STREQUAL "required")
-            message(FATAL_ERROR "Managed tooling needs LLVM 23.1.2 development files, loadable pass plugins, and C++17")
+            message(FATAL_ERROR "Managed tooling needs LLVM 23.1.2 or later 23.1 development files, loadable pass plugins, and C++17")
         endif()
         message(STATUS "Managed tooling unavailable; no managed compiler profile is advertised")
     endif()
@@ -471,6 +491,25 @@ target_include_directories(llam_preempt_metadata PUBLIC
     ${CMAKE_CURRENT_SOURCE_DIR}/tools/preempt
 )
 set_target_properties(llam_preempt_metadata PROPERTIES POSITION_INDEPENDENT_CODE ON)
+
+if(LLAM_MANAGED_PLUGIN_ACTIVE)
+    add_executable(llam_managed_verify
+        tools/preempt/native/image.cpp tools/preempt/native/metadata.cpp
+        tools/preempt/native/code.cpp tools/preempt/native/thunk.cpp
+        tools/preempt/native/main.cpp tools/preempt/native/object.cpp)
+    set_target_properties(llam_managed_verify PROPERTIES OUTPUT_NAME "llam-managed-verify"
+        CXX_STANDARD 17 CXX_STANDARD_REQUIRED ON)
+    target_include_directories(llam_managed_verify SYSTEM PRIVATE ${LLVM_INCLUDE_DIRS})
+    target_compile_options(llam_managed_verify PRIVATE ${LLAM_MANAGED_LLVM_DEFINITIONS})
+    target_link_libraries(llam_managed_verify PRIVATE llam_preempt_metadata)
+    if(TARGET LLVM AND NOT LLAM_MANAGED_VERIFY_STATIC_LLVM)
+        target_link_libraries(llam_managed_verify PRIVATE LLVM)
+    else()
+        llvm_map_components_to_libnames(LLAM_VERIFY_LIBS Object MCDisassembler Support
+            AArch64Info AArch64Desc AArch64Disassembler X86Info X86Desc X86Disassembler)
+        target_link_libraries(llam_managed_verify PRIVATE ${LLAM_VERIFY_LIBS})
+    endif()
+endif()
 add_executable(llam_preempt_metadata_inspect tools/preempt/metadata_inspect.c)
 target_link_libraries(llam_preempt_metadata_inspect PRIVATE llam_preempt_metadata)
 add_executable(test_preempt_metadata tests/test_preempt_metadata.c)
@@ -519,21 +558,22 @@ if(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
         )
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Darwin" AND
            LLAM_TARGET_PROCESSOR MATCHES "x86_64|amd64")
-        # Explicit experimental build only; native Intel qualification remains
-        # separate from compilation or execution under Rosetta.
+        # The native Intel adapter qualifies each worker before admitting tasks.
         add_compile_definitions(LLAM_EXPERIMENTAL_ASYNC_PREEMPT=1)
         list(APPEND LLAM_RUNTIME_SOURCES
             src/core/context/async_context_darwin_x86_64.c
             src/asm/darwin/x86_64/async_context_x86_64.S)
     elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND
-           LLAM_TARGET_PROCESSOR MATCHES "x86_64|amd64|AMD64" AND NOT MSVC)
-        # Default-off Win64 backend and private PE metadata collector.
+           LLAM_TARGET_PROCESSOR MATCHES "x86_64|amd64|AMD64")
         add_compile_definitions(LLAM_EXPERIMENTAL_ASYNC_PREEMPT=1)
         list(APPEND LLAM_RUNTIME_SOURCES
             src/core/context/windows_async_lifetime.c
-            src/core/context/windows_async_pe_metadata.c
-            src/asm/windows/x86_64/windows_async_transition.S
-        )
+            src/core/context/windows_async_pe_metadata.c)
+        if(MSVC)
+            list(APPEND LLAM_RUNTIME_SOURCES src/asm/windows/x86_64/windows_async_transition.asm)
+        else()
+            list(APPEND LLAM_RUNTIME_SOURCES src/asm/windows/x86_64/windows_async_transition.S)
+        endif()
     else()
         message(STATUS "LLAM_EXPERIMENTAL_ASYNC_PREEMPT is unsupported on this target; async test will skip")
     endif()
@@ -653,10 +693,16 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
     target_link_libraries(llam_runtime_testhooks PUBLIC uring m)
     target_link_libraries(llam_runtime_profile PUBLIC uring m)
 elseif(CMAKE_SYSTEM_NAME STREQUAL "Windows")
-    target_link_libraries(llam_runtime PUBLIC ws2_32 mswsock synchronization advapi32)
-    target_link_libraries(llam_runtime_shared PUBLIC ws2_32 mswsock synchronization advapi32)
-    target_link_libraries(llam_runtime_testhooks PUBLIC ws2_32 mswsock synchronization advapi32)
-    target_link_libraries(llam_runtime_profile PUBLIC ws2_32 mswsock synchronization advapi32)
+    set(LLAM_WINDOWS_LIBRARIES ws2_32 mswsock synchronization advapi32)
+    if(MINGW)
+        # With CMake 4.3, the Windows ASM rules can apply the MSVC .lib
+        # suffix to bare library names even when the C linker is GNU.
+        list(TRANSFORM LLAM_WINDOWS_LIBRARIES PREPEND "-l")
+    endif()
+    target_link_libraries(llam_runtime PUBLIC ${LLAM_WINDOWS_LIBRARIES})
+    target_link_libraries(llam_runtime_shared PUBLIC ${LLAM_WINDOWS_LIBRARIES})
+    target_link_libraries(llam_runtime_testhooks PUBLIC ${LLAM_WINDOWS_LIBRARIES})
+    target_link_libraries(llam_runtime_profile PUBLIC ${LLAM_WINDOWS_LIBRARIES})
 endif()
 
 set(LLAM_POSIX_EXAMPLE_EXCLUDE)
@@ -877,7 +923,8 @@ if(NOT WIN32)
 endif()
 
 add_executable(test_execution_controls tests/test_execution_controls.c tests/local_executor_cases.c)
-target_link_libraries(test_execution_controls PRIVATE llam_runtime ${CMAKE_DL_LIBS})
+target_compile_definitions(test_execution_controls PRIVATE LLAM_ENABLE_TEST_HOOKS=1)
+target_link_libraries(test_execution_controls PRIVATE llam_runtime_testhooks ${CMAKE_DL_LIBS})
 target_include_directories(test_execution_controls PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src ${CMAKE_CURRENT_SOURCE_DIR}/src/internal)
 add_test(NAME test_execution_controls COMMAND test_execution_controls)
 set_tests_properties(test_execution_controls PROPERTIES TIMEOUT 30)
@@ -1064,6 +1111,12 @@ if(CMAKE_SYSTEM_NAME STREQUAL "Windows" AND LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
     target_compile_definitions(test_managed_windows_compiler PRIVATE
         LLAM_ENABLE_WINDOWS_BACKEND=1 _WIN32_WINNT=0x0A00 LLAM_USE_SHARED=1)
     target_link_libraries(test_managed_windows_compiler PRIVATE llam_runtime_shared)
+    if(LLAM_WINDOWS_PEER_TEST_EXPORTS)
+        target_compile_definitions(llam_runtime_shared PRIVATE
+            LLAM_WINDOWS_PEER_TEST_EXPORTS=1)
+        target_compile_definitions(test_managed_windows_compiler PRIVATE
+            LLAM_WINDOWS_PEER_TEST_EXPORTS=1)
+    endif()
 endif()
 if(LLAM_DARWIN_ASYNC_MECHANISM OR LLAM_LINUX_ARM64_ASYNC_MECHANISM)
     target_sources(test_managed_async_registered PRIVATE tests/fixtures/async_darwin_leaf.S)
@@ -2019,6 +2072,9 @@ add_test(NAME test_legacy_lease_internal COMMAND test_legacy_lease_internal)
 add_test(NAME test_execution_lease_internal COMMAND test_execution_lease_internal)
 add_test(NAME test_native_domain_internal COMMAND test_native_domain_internal)
 add_test(NAME test_managed_scheduler_internal COMMAND test_managed_scheduler_internal)
+add_test(NAME test_managed_sanitizer_fibers COMMAND test_managed_scheduler_internal --sanitizer-fibers)
+set_tests_properties(test_managed_sanitizer_fibers PROPERTIES SKIP_RETURN_CODE 77
+    ENVIRONMENT "ASAN_OPTIONS=halt_on_error=1:detect_stack_use_after_return=1;TSAN_OPTIONS=halt_on_error=1" TIMEOUT 20)
 add_test(NAME test_managed_scheduler_async_affine COMMAND test_managed_scheduler_internal --async-affine)
 add_test(NAME test_managed_scheduler_async_bookkeeping COMMAND test_managed_scheduler_internal --async-bookkeeping)
 set_tests_properties(test_managed_scheduler_async_bookkeeping PROPERTIES TIMEOUT 30 SKIP_RETURN_CODE 77)
@@ -2168,6 +2224,11 @@ if(LLAM_MANAGED_PLUGIN_ACTIVE AND Python3_FOUND)
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_managed_compiler.py
             --plugin $<TARGET_FILE:llam_managed_pass> --llvm-bin ${LLVM_TOOLS_BINARY_DIR})
     set_tests_properties(test_managed_compiler PROPERTIES TIMEOUT 180)
+    add_test(NAME test_managed_native_verify
+        COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_managed_compiler.py
+            --plugin $<TARGET_FILE:llam_managed_pass> --llvm-bin ${LLVM_TOOLS_BINARY_DIR}
+            --native-verifier $<TARGET_FILE:llam_managed_verify>)
+    set_tests_properties(test_managed_native_verify PROPERTIES TIMEOUT 180)
     add_test(NAME test_managed_runtime_contracts
         COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/scripts/test_managed_runtime_contracts.py
             --plugin $<TARGET_FILE:llam_managed_pass> --llvm-bin ${LLVM_TOOLS_BINARY_DIR})
@@ -2224,6 +2285,8 @@ if(LLAM_MANAGED_PLUGIN_ACTIVE AND Python3_FOUND)
         set_tests_properties(test_preempt_regions_native PROPERTIES TIMEOUT 30)
         add_test(NAME test_local_executor_native COMMAND test_execution_controls --local)
         set_tests_properties(test_local_executor_native PROPERTIES TIMEOUT 30)
+        add_test(NAME test_portable_child_progress COMMAND test_execution_controls --portable-child)
+        set_tests_properties(test_portable_child_progress PROPERTIES TIMEOUT 15)
 
         foreach(LLAM_FIXTURE_KIND image affine)
             set(LLAM_FIXTURE_OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/managed-${LLAM_FIXTURE_KIND}-fixture${CMAKE_SHARED_LIBRARY_SUFFIX}")
@@ -2283,6 +2346,10 @@ if(LLAM_MANAGED_PLUGIN_ACTIVE AND Python3_FOUND)
         add_test(NAME test_managed_linux_compiler_affine COMMAND test_managed_linux_compiler "${LLAM_MANAGED_AFFINE_FIXTURE}" --affine)
         set_tests_properties(test_managed_linux_compiler test_managed_linux_compiler_affine
             PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
+        if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND LLAM_TARGET_PROCESSOR MATCHES "^(x86_64|AMD64|amd64)$")
+            add_test(NAME test_managed_linux_compiler_migration COMMAND test_managed_linux_compiler "${LLAM_MANAGED_IMAGE_FIXTURE}" --migration)
+            set_tests_properties(test_managed_linux_compiler_migration PROPERTIES TIMEOUT 30)
+        endif()
         add_test(NAME test_managed_image_internal COMMAND test_managed_image_internal "${LLAM_MANAGED_IMAGE_FIXTURE}")
         set_tests_properties(test_managed_image_internal PROPERTIES TIMEOUT 20)
         add_test(NAME test_managed_async_compiler COMMAND test_managed_async_compiler "${LLAM_MANAGED_IMAGE_FIXTURE}")
@@ -2296,6 +2363,11 @@ if(LLAM_MANAGED_PLUGIN_ACTIVE AND Python3_FOUND)
         set_tests_properties(test_managed_async_compiler_cleanup PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
         add_test(NAME test_managed_async_compiler_refill COMMAND test_managed_async_compiler "${LLAM_MANAGED_AFFINE_FIXTURE}" --refill)
         add_test(NAME test_managed_async_compiler_budget COMMAND test_managed_async_compiler "${LLAM_MANAGED_IMAGE_FIXTURE}" --budget)
+        if(APPLE OR (UNIX AND LLAM_TARGET_PROCESSOR MATCHES "aarch64|arm64"))
+            add_test(NAME test_managed_async_compiler_migration
+                COMMAND test_managed_async_compiler "${LLAM_MANAGED_IMAGE_FIXTURE}" --migration)
+            set_tests_properties(test_managed_async_compiler_migration PROPERTIES TIMEOUT 30)
+        endif()
         set_tests_properties(test_managed_async_compiler test_managed_async_compiler_affine
             test_managed_async_compiler_refill test_managed_async_compiler_budget
             PROPERTIES TIMEOUT 20 SKIP_RETURN_CODE 77)
@@ -2482,11 +2554,22 @@ install(
 install(FILES tools/preempt/metadata_v2.h
     DESTINATION ${CMAKE_INSTALL_DATADIR}/llam/preempt COMPONENT PreemptTools)
 if(LLAM_MANAGED_PLUGIN_ACTIVE)
+    install(TARGETS llam_managed_verify
+        RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
     install(TARGETS llam_managed_pass
         LIBRARY DESTINATION ${CMAKE_INSTALL_LIBDIR}/llam COMPONENT PreemptTools
         RUNTIME DESTINATION ${CMAKE_INSTALL_LIBDIR}/llam COMPONENT PreemptTools)
-    install(PROGRAMS tools/llam-managed-clang
-        DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
+    install(FILES "$<TARGET_FILE:llam_managed_pass>.llvm-version"
+        DESTINATION ${CMAKE_INSTALL_LIBDIR}/llam COMPONENT PreemptTools)
+    if(CMAKE_SYSTEM_NAME STREQUAL "Windows")
+        install(PROGRAMS tools/llam-managed-clang.cmd
+            DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
+        install(FILES tools/llam-managed-clang.cmd.license
+            DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
+    else()
+        install(PROGRAMS tools/llam-managed-clang
+            DESTINATION ${CMAKE_INSTALL_BINDIR} COMPONENT PreemptTools)
+    endif()
     install(FILES tools/preempt/managed_driver.py tools/preempt/managed_verify.py
         tools/preempt/managed_runtime_contracts.def
         DESTINATION ${CMAKE_INSTALL_LIBEXECDIR}/llam COMPONENT PreemptTools)

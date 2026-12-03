@@ -28,7 +28,7 @@
 #ifndef LLAM_RUNTIME_IO_WATCH_DARWIN_INTERNAL_H
 #define LLAM_RUNTIME_IO_WATCH_DARWIN_INTERNAL_H
 
-#include "runtime_internal.h"
+#include "io/runtime_io_api_internal.h"
 
 #include <sys/event.h>
 
@@ -180,8 +180,6 @@ void llam_darwin_req_delete(llam_node_t *node, llam_io_req_t *req);
 short llam_darwin_poll_revents(const struct kevent *event);
 void llam_io_complete_req(llam_node_t *node, llam_io_req_t *req, int res, bool decrement_pending);
 void llam_darwin_complete_accept_completions(llam_node_t *node, llam_darwin_accept_completion_t *head);
-int llam_darwin_fd_set_nonblocking(int fd, int *saved_flags_out, bool *restore_out);
-void llam_darwin_fd_restore(int fd, int saved_flags, bool restore);
 int llam_socket_connect_error(llam_fd_t fd);
 bool llam_darwin_assign_owned_buffer(llam_io_req_t *req,
                                    const unsigned char *data,

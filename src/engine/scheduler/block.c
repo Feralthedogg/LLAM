@@ -158,6 +158,23 @@ bool llam_runtime_complete_block_active(llam_runtime_t *rt, unsigned amount) {
     return false;
 }
 
+static void llam_block_run_detached(llam_runtime_t *rt, llam_block_job_t *job) {
+    int error = 0;
+    if (llam_runtime_note_block_active(rt, 1U)) {
+        (void)job->fn(job->arg);
+        (void)llam_runtime_complete_block_active(rt, 1U);
+    } else {
+        error = errno != 0 ? errno : EOVERFLOW;
+    }
+    /* A resumed task may immediately submit its next chunk. Return both
+     * count and reservation before notifying it. The worker still owns arg. */
+    void (*complete)(void *, int) = job->detached_complete;
+    void *argument = job->arg;
+    (void)llam_runtime_complete_block_pending(rt, 1U);
+    llam_block_job_release(rt, job);
+    complete(argument, error);
+}
+
 /**
  * @brief Main loop for a blocking-worker thread.
  *
@@ -229,6 +246,11 @@ void *llam_block_worker_main(void *arg) {
                 llam_block_job_release(rt, job);
                 continue;
             }
+        }
+
+        if (job->detached_complete != NULL) {
+            llam_block_run_detached(rt, job);
+            continue;
         }
 
         if (!llam_runtime_note_block_active(rt, 1U)) {

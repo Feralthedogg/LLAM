@@ -22,6 +22,12 @@
 #include <cpuid.h>
 #include <sys/sysctl.h>
 
+/* These Mach adapters can run while a target owns compiler-rt's locks.
+ * No sanitizer callback can execute between an owned suspend and resume. */
+#if LLAM_SANITIZER_FIBERS && defined(__clang__)
+#pragma clang attribute push (__attribute__((disable_sanitizer_instrumentation)), apply_to = function)
+#endif
+
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "native gate publication must be lock-free");
 _Static_assert(offsetof(x86_avx_state64_t, __fpu_ymmh0) >= sizeof(x86_float_state64_t),
                "Mach AVX state must contain the complete legacy FP state");
@@ -165,7 +171,12 @@ static bool native_profile(const llam_darwin_x86_async_binding_t *binding) {
 int llam_darwin_x86_async_read(llam_darwin_x86_async_binding_t *binding,
                                 llam_darwin_x86_async_machine_t *out) {
     if (binding == NULL || !binding->suspended || binding->mutated || out == NULL) return refused(EINVAL);
+#if LLAM_SANITIZER_FIBERS
+    volatile unsigned char *raw = (void *)out;
+    for (size_t i = 0; i < sizeof(*out); ++i) raw[i] = 0;
+#else
     memset(out, 0, sizeof(*out));
+#endif
     mach_msg_type_number_t general_count = x86_THREAD_STATE64_COUNT;
     mach_msg_type_number_t floating_count = binding->floating_count;
     if (!native_profile(binding) ||
@@ -182,10 +193,10 @@ int llam_darwin_x86_async_read(llam_darwin_x86_async_binding_t *binding,
     return 0;
 }
 
-static bool same_origin(const llam_darwin_x86_async_binding_t *binding,
-                        const llam_darwin_x86_async_machine_t *captured) {
+static bool compatible_snapshot(const llam_darwin_x86_async_binding_t *binding,
+                                 const llam_darwin_x86_async_machine_t *captured) {
     return binding != NULL && binding->suspended && !binding->mutated && captured != NULL && captured->valid &&
-        captured->origin_thread == binding->thread && captured->floating_flavor == binding->floating_flavor &&
+        captured->floating_flavor == binding->floating_flavor &&
         native_selectors(binding, &captured->general);
 }
 
@@ -193,7 +204,8 @@ int llam_darwin_x86_async_redirect(llam_darwin_x86_async_binding_t *binding,
                                     const llam_darwin_x86_async_machine_t *captured,
                                     const llam_ctx_t *scheduler, uintptr_t begin, uintptr_t end,
                                     uintptr_t stack_low, uintptr_t stack_high) {
-    if (!same_origin(binding, captured) || scheduler == NULL || begin == 0U || begin >= end ||
+    if (!compatible_snapshot(binding, captured) || captured->origin_thread != binding->thread ||
+        scheduler == NULL || begin == 0U || begin >= end ||
         captured->general.__rip < begin || captured->general.__rip >= end || stack_low >= stack_high ||
         captured->general.__rsp < stack_low || captured->general.__rsp >= stack_high ||
         captured->general.__rsp - stack_low < 128U || (captured->general.__rsp & 7U) != 0U ||
@@ -208,16 +220,25 @@ int llam_darwin_x86_async_redirect(llam_darwin_x86_async_binding_t *binding,
     return 0;
 }
 
-int llam_darwin_x86_async_restore(llam_darwin_x86_async_binding_t *binding,
-                                   const llam_darwin_x86_async_machine_t *captured) {
-    if (!same_origin(binding, captured)) return refused(EINVAL);
+static int write_snapshot(llam_darwin_x86_async_binding_t *binding,
+                          const llam_darwin_x86_async_machine_t *captured, bool peer) {
+    if (!compatible_snapshot(binding, captured) ||
+        (!peer && captured->origin_thread != binding->thread)) return refused(EINVAL);
     if (!native_profile(binding)) return refused(ENOTSUP);
+    /* THREAD_STATE64 contains segment selectors but no TLS bases. The
+     * qualified destination keeps its native TSD base and matches all three
+     * selectors. THREAD_FULL_STATE64 is refused by native_profile. */
     if (thread_set_state(binding->thread, captured->floating_flavor,
                          (thread_state_t)&captured->floating, binding->floating_count) != KERN_SUCCESS) uncertain();
     binding->mutated = true;
     if (thread_set_state(binding->thread, x86_THREAD_STATE64, (thread_state_t)&captured->general,
                          x86_THREAD_STATE64_COUNT) != KERN_SUCCESS) uncertain();
     return 0;
+}
+
+int llam_darwin_x86_async_restore(llam_darwin_x86_async_binding_t *binding,
+                                   const llam_darwin_x86_async_machine_t *captured) {
+    return write_snapshot(binding, captured, false);
 }
 
 void llam_darwin_x86_async_resume(llam_darwin_x86_async_binding_t *binding) {
@@ -245,6 +266,12 @@ static int native_redirect(void *binding, const void *context, const llam_ctx_t 
     return llam_darwin_x86_async_redirect(binding, context, scheduler, begin, end, low, high);
 }
 static int native_restore(void *binding, const void *context) { return llam_darwin_x86_async_restore(binding, context); }
+static int native_restore_peer(void *binding, const void *context) { return write_snapshot(binding, context, true); }
+static uint64_t native_migration_profile(const void *context) {
+    const llam_darwin_x86_async_machine_t *machine = context;
+    return ((uint64_t)machine->floating_flavor << 48U) | (machine->general.__cs << 32U) |
+        (machine->general.__fs << 16U) | machine->general.__gs;
+}
 static void native_resume(void *binding) { llam_darwin_x86_async_resume(binding); }
 static uintptr_t native_pc(const void *context) {
     const llam_darwin_x86_async_machine_t *machine = context;
@@ -263,8 +290,13 @@ const llam_async_native_ops_t g_llam_darwin_async_ops = {
     .context_size = sizeof(llam_darwin_x86_async_machine_t),
     .bind_current = native_bind, .close = native_close, .suspend = native_suspend,
     .read = native_read, .redirect = native_redirect, .restore = native_restore,
+    .migration_profile = native_migration_profile, .restore_peer = native_restore_peer,
     .resume = native_resume, .pc = native_pc, .sp = native_sp, .at_gate = native_at_gate,
     .save_gate = llam_darwin_x86_async_save_gate, .observe_sp = native_observe_sp
 };
 #endif
+#if LLAM_SANITIZER_FIBERS && defined(__clang__)
+#pragma clang attribute pop
+#endif
+
 #endif

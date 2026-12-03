@@ -1,8 +1,18 @@
 # LLAM ChangeLog
 
-## Unreleased
+## 3.0.1
 
 ### Added
+
+* ship the native managed image verifier, relocatable object precheck and
+  managed producer in the platform SDKs, including Intel macOS.
+* support qualified direct managed calls across ELF, Mach-O and PE images and
+  restoration on compatible peer native workers.
+* add portable owned task locals, RwLock and async file and process APIs.
+* qualify managed ASan and TSan instrumentation and track sanitizer fibers
+  through asynchronous capture and restore.
+* enforce chat connection quotas and fix scheduler, broker and mutex lifetime
+  races. Restore progress for Darwin sends and Linux ARM64 blocking cancellation.
 
 * add ABI 2.6 borrowed group drain: seal admission and defer caller cancellation,
   request deadlines and ordinary runtime stop until all accepted children retire.
@@ -26,7 +36,7 @@
 
 ### Changed
 
-* document ABI 2.5/2.6 as development additions after stable 3.0.0 (ABI 2.4), including
+* document ABI 2.5–2.7 as additive changes since 3.0.0 (ABI 2.4), including
   retained ownership after timeout, independent result lifetimes and callback rules.
 
 ## 3.0.0 - 2026-11-05

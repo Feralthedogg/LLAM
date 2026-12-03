@@ -112,8 +112,8 @@
 
 <section class="band" aria-labelledby="band-title">
   <div class="band-in">
-    <h2 id="band-title">New in {{ config.extra.llam_version }}: managed C</h2>
-    <p><code>llam_runtime_create()</code> runs task code from the LLVM 23.1.2 managed producer on qualified native profiles and preempts its CPU loops without application polls.</p>
+    <h2 id="band-title">Managed C in {{ config.extra.llam_version }}</h2>
+    <p>The SDK prechecks managed objects and verifies the linked image. <code>llam_runtime_create()</code> admits qualified task code for asynchronous preemption, and compatible native workers can resume captured portable tasks.</p>
     <div class="row">
       <a class="btn" href="{{ 'guides/managed-c/'|url }}">Read the managed C guide</a>
       <a class="btn line-d" href="{{ 'start/platforms/'|url }}">See native profiles</a>

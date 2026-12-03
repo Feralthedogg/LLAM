@@ -96,6 +96,7 @@ void llam_task_exit_internal(void) {
     rt = task->owner_runtime;
     if (g_llam_tls_worker != NULL && g_llam_tls_worker->preempt_region_depth != 0U) _Exit(125);
     llam_task_local_cleanup_owned(task);
+    llam_mutex_abandon_owned(task);
     llam_scoped_task_entry_returned(task);
 
     pthread_mutex_lock(&task->lock);
@@ -128,9 +129,15 @@ void llam_task_exit_internal(void) {
  *
  * @note Called from the architecture-specific fiber bootstrap path.
  */
+#if LLAM_ASAN_FIBERS
+LLAM_NO_FIBER_SANITIZER
+#endif
 void llam_task_bootstrap(llam_task_t *task) {
     llam_runtime_t *rt;
 
+#if LLAM_ASAN_FIBERS
+    llam_asan_fiber_enter_task(task);
+#endif
     g_llam_tls_task = task;
     /* Fail closed before corrupt cursors or NULL entry become arbitrary crashes. */
     if (LLAM_UNLIKELY(task == NULL ||

@@ -1,9 +1,9 @@
 # Owned scopes and typed outcomes
 
-!!! note "Development API after 3.0.0"
-    These APIs require ABI **2.5** headers and runtime from the development tree.
-    The published 3.0.0 archives provide ABI 2.4 and do not contain these symbols.
-    Dynamic bindings must check the ABI minor and resolve the new symbols first.
+!!! note "Available in LLAM 3.0.1"
+    These APIs require headers and runtime with ABI **2.5** or newer. The 3.0.1
+    SDK provides ABI 2.7. Dynamic bindings must check the ABI minor and resolve
+    the required symbols first.
 
 Include `<llam/scope.h>`. A scope owns execution, cancellation and cleanup; a
 future owns interest in one outcome. Destroying a drained scope does not destroy

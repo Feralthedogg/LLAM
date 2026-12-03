@@ -432,6 +432,7 @@ void llam_task_release_resources(llam_task_t *task) {
     if (task == NULL) {
         return;
     }
+    llam_mutex_abandon_owned(task);
     llam_scoped_task_prepare_retire(task);
     llam_cancel_token_unregister_task(task);
     if (task->cancel_token != NULL) llam_cancel_token_release_task_ref(task->cancel_token);
@@ -442,6 +443,9 @@ void llam_task_release_resources(llam_task_t *task) {
     task->operation_cancel_token = NULL;
     /* Also covers never-started tasks and spawn/shutdown error paths. */
     llam_async_context_task_destroy(task);
+#if LLAM_TSAN_FIBERS
+    llam_tsan_fiber_reclaim(task);
+#endif
     llam_ctx_destroy_fp_state(&task->ctx);
     if (task->stack_mapping != NULL && task->mapping_size != 0U) {
         (void)munmap(task->stack_mapping, task->mapping_size);

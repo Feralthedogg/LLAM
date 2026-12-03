@@ -27,6 +27,7 @@
  */
 
 #include "io/darwin/runtime_io_watch_darwin_internal.h"
+#include <sys/ioctl.h>
 
 /** @brief Convert a kevent filter/flags pair into poll-style revents. */
 short llam_darwin_poll_revents(const struct kevent *event) {
@@ -154,48 +155,73 @@ void llam_darwin_complete_accept_completions(llam_node_t *node, llam_darwin_acce
     }
 }
 
-/**
- * @brief Temporarily set an fd to nonblocking mode when needed.
- *
- * @return 0 on success, -1 on fcntl failure.
+/*
+ * The socket mode belongs to the underlying socket, including dup aliases.
+ * Guard mode inspection, any temporary change, the syscall, and restoration
+ * together, including against LLAM's close/reuse boundary. Always release
+ * before taking a watch lock or waiting for readiness.
  */
-int llam_darwin_fd_set_nonblocking(int fd, int *saved_flags_out, bool *restore_out) {
-    int saved_flags;
 
-    if (saved_flags_out != NULL) {
-        *saved_flags_out = 0;
-    }
-    if (restore_out != NULL) {
-        *restore_out = false;
-    }
-
-    saved_flags = fcntl(fd, F_GETFL, 0);
-    if (saved_flags < 0) {
-        return -1;
-    }
-    if ((saved_flags & O_NONBLOCK) != 0) {
-        if (saved_flags_out != NULL) {
-            *saved_flags_out = saved_flags;
-        }
-        return 0;
-    }
-    if (fcntl(fd, F_SETFL, saved_flags | O_NONBLOCK) != 0) {
-        return -1;
-    }
-    if (saved_flags_out != NULL) {
-        *saved_flags_out = saved_flags;
-    }
-    if (restore_out != NULL) {
-        *restore_out = true;
-    }
-    return 0;
+static int llam_darwin_socket_mode(int fd, int nonblocking) {
+    int rc;
+    do {
+        rc = ioctl(fd, FIONBIO, &nonblocking);
+    } while (rc < 0 && errno == EINTR);
+    return rc;
 }
 
-/** @brief Restore an fd's previous flags if ::llam_darwin_fd_set_nonblocking changed them. */
-void llam_darwin_fd_restore(int fd, int saved_flags, bool restore) {
-    if (restore) {
-        (void)fcntl(fd, F_SETFL, saved_flags);
+/* Returns 1 with a prepared scope, 0 for a declined non-socket, -1 on error. */
+int llam_darwin_fd_begin(int fd, bool socket_only, llam_darwin_fd_mode_t *mode) {
+    int type;
+    socklen_t length = sizeof(type);
+    int saved_errno = errno;
+
+    *mode = (llam_darwin_fd_mode_t){0};
+    llam_fd_watch_lifecycle_lock();
+    mode->socket = getsockopt(fd, SOL_SOCKET, SO_TYPE, &type, &length) == 0;
+    if (!mode->socket) {
+        int probe_error = errno;
+        llam_fd_watch_lifecycle_unlock();
+        errno = probe_error;
+        if (errno != ENOTSOCK) {
+            return -1;
+        }
+        if (socket_only) {
+            return 0;
+        }
+        errno = saved_errno;
     }
+    mode->saved_flags = fcntl(fd, F_GETFL, 0);
+    if (mode->saved_flags >= 0) {
+        if ((mode->saved_flags & O_NONBLOCK) != 0) {
+            return 1;
+        }
+        int rc = mode->socket ? llam_darwin_socket_mode(fd, 1)
+                              : fcntl(fd, F_SETFL, mode->saved_flags | O_NONBLOCK);
+        if (rc == 0) {
+            mode->restore = true;
+            return 1;
+        }
+    }
+    llam_darwin_fd_end(fd, mode);
+    return -1;
+}
+
+void llam_darwin_fd_end(int fd, const llam_darwin_fd_mode_t *mode) {
+    int saved_errno = errno;
+    if (mode->restore) {
+        if (mode->socket) {
+            /* Restore only O_NONBLOCK. The socket can record other status
+             * flags as a result of the I/O itself. */
+            (void)llam_darwin_socket_mode(fd, 0);
+        } else {
+            (void)fcntl(fd, F_SETFL, mode->saved_flags);
+        }
+    }
+    if (mode->socket) {
+        llam_fd_watch_lifecycle_unlock();
+    }
+    errno = saved_errno;
 }
 
 /**
@@ -254,75 +280,61 @@ bool llam_darwin_assign_owned_buffer(llam_io_req_t *req,
     return true;
 }
 
+static ssize_t llam_darwin_req_nonblocking_call(const llam_io_req_t *req) {
+    switch (req->kind) {
+    case LLAM_IO_KIND_READ:
+        return req->use_recv_op ? recv(req->fd, req->buf, req->count, req->recv_flags)
+                                : read(req->fd, req->buf, req->count);
+    case LLAM_IO_KIND_WRITE:
+        return write(req->fd, req->buf, req->count);
+    case LLAM_IO_KIND_ACCEPT:
+        return accept(req->fd, req->addr, req->addrlen);
+    case LLAM_IO_KIND_CONNECT:
+        return connect(req->fd, req->addr, req->addr_len);
+    default:
+        errno = EOPNOTSUPP;
+        return -1;
+    }
+}
+
+/* One syscall attempt; no socket mode is held across a readiness wait. */
+ssize_t llam_darwin_io_attempt(const llam_io_req_t *req) {
+    llam_darwin_fd_mode_t mode;
+    if (llam_darwin_fd_begin(req->fd, false, &mode) < 0) {
+        return -1;
+    }
+    ssize_t result = llam_darwin_req_nonblocking_call(req);
+    llam_darwin_fd_end(req->fd, &mode);
+    return result;
+}
+
 /**
- * @brief Try to complete a readiness request with a nonblocking syscall.
- *
- * @param req        Request to execute.
- * @param result_out Receives result or negative errno.
- * @return 1 completed, 0 would block and should register kqueue, -1 hard error.
+ * @brief Complete a Darwin request or ask kqueue to rearm it.
+ * @return 1 completed, 0 would block, -1 hard error.
  */
 int llam_darwin_try_req_syscall(llam_io_req_t *req, int *result_out) {
-    int saved_flags = 0;
-    bool restore_flags = false;
-    int rc = 0;
+    ssize_t result;
 
     if (req == NULL || result_out == NULL) {
         errno = EINVAL;
         return -1;
     }
+    do {
+        result = llam_darwin_io_attempt(req);
+    } while (result < 0 && errno == EINTR);
 
-    if (llam_darwin_fd_set_nonblocking(req->fd, &saved_flags, &restore_flags) != 0) {
-        *result_out = -errno;
-        return -1;
+    if (result >= 0) {
+        *result_out = (int)result;
+        return 1;
     }
-
-    for (;;) {
-        switch (req->kind) {
-        case LLAM_IO_KIND_READ:
-            rc = req->use_recv_op ? (int)recv(req->fd, req->buf, req->count, req->recv_flags) :
-                                    (int)read(req->fd, req->buf, req->count);
-            break;
-        case LLAM_IO_KIND_WRITE:
-            rc = (int)write(req->fd, req->buf, req->count);
-            break;
-        case LLAM_IO_KIND_ACCEPT:
-            rc = accept(req->fd, req->addr, req->addrlen);
-            break;
-        case LLAM_IO_KIND_CONNECT:
-            rc = connect(req->fd, req->addr, req->addr_len);
-            break;
-        default:
-            llam_darwin_fd_restore(req->fd, saved_flags, restore_flags);
-            errno = EOPNOTSUPP;
-            *result_out = -EOPNOTSUPP;
-            return -1;
-        }
-
-        if (rc >= 0) {
-            llam_darwin_fd_restore(req->fd, saved_flags, restore_flags);
-            *result_out = rc;
-            return 1;
-        }
-        if (errno == EINTR) {
-            continue;
-        }
-        if (errno == EAGAIN || errno == EWOULDBLOCK) {
-            // kqueue reported readiness but the nonblocking operation would
-            // still block; re-register and wait for the next event.
-            llam_darwin_fd_restore(req->fd, saved_flags, restore_flags);
-            return 0;
-        }
-        if (req->kind == LLAM_IO_KIND_CONNECT && (errno == EINPROGRESS || errno == EALREADY)) {
-            llam_darwin_fd_restore(req->fd, saved_flags, restore_flags);
-            return 0;
-        }
-        if (req->kind == LLAM_IO_KIND_CONNECT && errno == EISCONN) {
-            llam_darwin_fd_restore(req->fd, saved_flags, restore_flags);
-            *result_out = 0;
-            return 1;
-        }
-        llam_darwin_fd_restore(req->fd, saved_flags, restore_flags);
-        *result_out = -errno;
-        return -1;
+    if (errno == EAGAIN || errno == EWOULDBLOCK ||
+        (req->kind == LLAM_IO_KIND_CONNECT && (errno == EINPROGRESS || errno == EALREADY))) {
+        return 0;
     }
+    if (req->kind == LLAM_IO_KIND_CONNECT && errno == EISCONN) {
+        *result_out = 0;
+        return 1;
+    }
+    *result_out = -errno;
+    return -1;
 }

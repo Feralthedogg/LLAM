@@ -211,7 +211,8 @@ int llam_mutex_destroy(llam_mutex_t *mutex) {
     }
 
     pthread_mutex_lock(&mutex->lock);
-    if (atomic_load(&mutex->owner) != (uintptr_t)0 ||
+    uintptr_t owner = atomic_load(&mutex->owner);
+    if ((owner != 0U && owner != LLAM_MUTEX_OWNER_ABANDONED) ||
         mutex->waiters.head != NULL ||
         mutex->waiters.depth != 0U ||
         llam_public_active_op_count(&mutex->active_ops) != 0U) {

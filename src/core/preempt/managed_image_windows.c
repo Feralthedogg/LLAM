@@ -328,6 +328,19 @@ failed:
     return -1;
 }
 
+bool llam_managed_image_read_managed_import(const llam_managed_image_t *image, uintptr_t slot, uintptr_t *target) {
+    pe_headers_t headers;
+    IMAGE_DATA_DIRECTORY iat;
+    uintptr_t first;
+    return read_headers((HMODULE)image->native_pin, &headers) &&
+        image_directory(image, &headers, IMAGE_DIRECTORY_ENTRY_IAT, &iat) &&
+        image_add(image->base, iat.VirtualAddress, &first) &&
+        slot >= first && (slot - first) % sizeof(*target) == 0U && sizeof(*target) <= iat.Size &&
+        slot - first <= iat.Size - sizeof(*target) &&
+        !llam_managed_image_executable(image, slot, sizeof(*target)) &&
+        copy_readonly(image, slot, target, sizeof(*target));
+}
+
 bool llam_managed_image_import_matches(const llam_managed_image_t *image, uintptr_t actual,
                                        uintptr_t expected, const char *symbol_name) {
     if (image == NULL || expected == 0U || symbol_name == NULL) return false;

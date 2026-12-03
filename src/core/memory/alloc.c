@@ -329,6 +329,7 @@ static void llam_block_job_init(llam_block_job_t *job) {
 
     job->fn = NULL;
     job->arg = NULL;
+    job->detached_complete = NULL;
     atomic_init(&job->result, NULL);
     atomic_init(&job->error_code, 0);
     job->task = NULL;
@@ -356,6 +357,7 @@ static void llam_block_job_reset(llam_block_job_t *job) {
 
     job->fn = NULL;
     job->arg = NULL;
+    job->detached_complete = NULL;
     atomic_store_explicit(&job->result, NULL, memory_order_release);
     atomic_store_explicit(&job->error_code, 0, memory_order_release);
     job->task = NULL;

@@ -1,8 +1,8 @@
 # Execution controls
 
-!!! note "Development ABI 2.6"
-    These interfaces require the development headers and runtime with ABI minor
-    6 or newer. Published 3.0.0 archives provide ABI 2.4.
+!!! note "Available in LLAM 3.0.1"
+    These interfaces require headers and runtime with ABI **2.6** or newer.
+    The 3.0.1 SDK provides ABI 2.7.
 
 Include `<llam/executor.h>` for execution controls. They preserve the runtime's
 requested asynchronous policy and apply to the current logical task and native

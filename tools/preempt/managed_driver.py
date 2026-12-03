@@ -14,11 +14,12 @@
 # limitations under the License.
 # See LICENSE.
 
-"""Pinned LLVM 23.1.2 managed C driver, including mandatory final-link checks."""
+"""LLVM 23.1 managed C driver, including mandatory final-link checks."""
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, field
 import os
 from pathlib import Path
 import re
@@ -27,108 +28,147 @@ import subprocess
 import sys
 import tempfile
 
-from managed_verify import VerificationError, require, verify
+from managed_verify import VerificationError, installed_verifier, require, run_native_verifier, seal_and_verify
+
+
+LTO_FLAGS = {"-flto": "full", "-flto=full": "full", "-flto=thin": "thin"}
+UBSAN_TRAP = {"-fsanitize=undefined", "-fsanitize-trap=undefined"}
+UBSAN_REPORT = {"-fsanitize=undefined", "-fsanitize-minimal-runtime", "-fno-sanitize-recover=all"}
+FIBER_SANITIZER_FLAGS = {"-fsanitize=address", "-fsanitize=thread"}
+SANITIZER_FLAGS = UBSAN_TRAP | UBSAN_REPORT | FIBER_SANITIZER_FLAGS
+SAFE_ICF_FLAG = "-Wl,--icf=safe"
 
 
 @dataclass
 class Invocation:
-    mode: str
     llvm: Path
-    plugin: Path
-    output: Path
-    compile_only: bool
-    sources: list[Path]
-    objects: list[str]
-    compile_flags: list[str]
-    link_flags: list[str]
+    mode: str = "required"
+    plugin: Path = field(init=False)
+    output: Path = field(init=False)
+    compile_only: bool = False
+    lto: str | None = None
+    selector: str | None = None
+    sources: list[Path] = field(default_factory=list)
+    objects: list[str] = field(default_factory=list)
+    compile_flags: list[str] = field(default_factory=list)
+    link_flags: list[str] = field(default_factory=list)
+
+
+def validate_driver_flags(arguments: list[str]) -> None:
+    forbidden = re.compile(r"(@|flto|fpass-plugin|fplugin|ffunction-sections|fdata-sections|"
+                           r"f(?:no-)?sanitize|fprofile|fpatchable-function|fno-pic|fno-PIC|"
+                           r"--icf|--gc-sections|-dead_strip|--emit-relocs|--relax|--section-start|"
+                           r"-order_file|--symbol-ordering-file|--script|-T,|--defsym|--wrap)")
+    profile = SANITIZER_FLAGS.intersection(arguments)
+    require(not profile or profile == UBSAN_TRAP or profile == UBSAN_REPORT
+            or (len(profile) == 1 and profile <= FIBER_SANITIZER_FLAGS),
+            "select one managed sanitizer profile; UBSan requires trap or the fatal minimal runtime")
+    qualified = LTO_FLAGS.keys() | SANITIZER_FLAGS | {SAFE_ICF_FLAG}
+    require(not any(forbidden.search(arg) for arg in arguments if arg not in qualified),
+            "instrumentation, section rewriting, interposition and link folding require another qualified profile")
+
+
+def find_llvm(llvm: Path) -> Path:
+    if llvm == Path("."):
+        clang = shutil.which(os.environ.get("LLAM_CLANG", "clang"))
+        require(clang is not None, "clang is unavailable")
+        llvm = Path(clang).resolve().parent
+    return llvm
+
+
+def find_managed_plugin(plugin_value: str) -> Path:
+    if not plugin_value:
+        here = Path(__file__).resolve().parent
+        prefix = here.parent.parent
+        suffixes = (".so", ".dylib", ".dll")
+        candidates = [base / ("llam_managed_pass" + suffix)
+                      for base in (here, prefix / "build-preempt-tools") for suffix in suffixes]
+        library_dirs = [prefix / "lib" / "llam", prefix / "lib64" / "llam",
+                        *sorted(prefix.glob("lib/*/llam"))]
+        candidates.extend(directory / ("llam_managed_pass" + suffix)
+                          for directory in library_dirs for suffix in suffixes)
+        plugin_value = str(next((p for p in candidates if p.is_file()), ""))
+    plugin = Path(plugin_value)
+    require(plugin.is_file(), "LLVM managed pass is unavailable; set LLAM_MANAGED_PLUGIN")
+    return plugin.resolve()
+
+
+def collect_compiler_input(inv: Invocation, arg: str, args: Iterator[str]) -> None:
+    if arg in ("-I", "-D", "-U", "-include", "-isystem", "-iquote", "-idirafter", "-MF", "-MT", "-MQ"):
+        inv.compile_flags.extend((arg, next(args)))
+    elif arg in ("-target", "--target", "-isysroot", "--sysroot", "-arch"):
+        value = next(args)
+        inv.compile_flags.extend((arg, value))
+        inv.link_flags.extend((arg, value))
+    elif arg in ("-L", "-l", "-framework", "-F"):
+        inv.link_flags.extend((arg, next(args)))
+    elif arg.startswith(("-Wl,", "-L", "-l", "-F", "-fuse-ld=")) or arg in (
+            "-shared", "-dynamiclib", "-static", "-pie", "-rdynamic", "-pthread",
+            "-nostdlib", "-nostartfiles", "-nodefaultlibs"):
+        inv.link_flags.append(arg)
+        if arg == "-pthread":
+            inv.compile_flags.append(arg)
+    elif arg.startswith(("--target=", "--sysroot=", "-mmacosx-version-min=", "-mios-version-min=")):
+        inv.compile_flags.append(arg)
+        inv.link_flags.append(arg)
+    elif arg in SANITIZER_FLAGS:
+        inv.compile_flags.append(arg)
+        inv.link_flags.append(arg)
+    elif arg.endswith(".c") and not arg.startswith("-"):
+        inv.sources.append(Path(arg))
+    elif not arg.startswith("-") and (
+            arg.endswith((".o", ".obj", ".bc", ".a", ".so", ".dylib", ".lib")) or
+            re.fullmatch(r".+\.so(?:\.[0-9]+)+", Path(arg).name)):
+        inv.objects.append(arg)
+    elif (arg in ("-MD", "-MMD", "-MP") or
+          arg.startswith(("-O", "-g", "-D", "-I", "-U", "-W", "-std=", "-m", "-f"))):
+        inv.compile_flags.append(arg)
+    else:
+        raise VerificationError(f"unsupported driver argument: {arg}")
 
 
 def parse(arguments: list[str]) -> Invocation:
-    mode = "required"
-    llvm = Path(os.environ.get("LLAM_LLVM_BIN", ""))
+    validate_driver_flags(arguments)
+    inv = Invocation(llvm=Path(os.environ.get("LLAM_LLVM_BIN", "")))
     plugin_value = os.environ.get("LLAM_MANAGED_PLUGIN", "")
     output = None
-    compile_only = False
-    sources, objects, compile_flags, link_flags = [], [], [], []
     args = iter(arguments)
     for arg in args:
         if arg.startswith("--llam-managed="):
-            mode = arg.partition("=")[2]
-            require(mode in ("auto", "required"), "managed mode must be auto or required")
+            inv.mode = arg.partition("=")[2]
+            require(inv.mode in ("auto", "required"), "managed mode must be auto or required")
         elif arg.startswith("--llam-llvm-bin="):
-            llvm = Path(arg.partition("=")[2])
+            inv.llvm = Path(arg.partition("=")[2])
         elif arg.startswith("--llam-managed-plugin="):
             plugin_value = arg.partition("=")[2]
+        elif arg in LTO_FLAGS:
+            inv.lto = LTO_FLAGS[arg]
+        elif arg.startswith("--llam-isel="):
+            inv.selector = arg.partition("=")[2]
+            require(inv.selector in ("fast", "global", "dag"), "unknown managed instruction selector")
         elif arg == "-o":
             output = Path(next(args))
         elif arg.startswith("-o") and len(arg) > 2:
             output = Path(arg[2:])
         elif arg == "-c":
-            compile_only = True
-        elif arg in ("-I", "-D", "-U", "-include", "-isystem", "-iquote", "-idirafter", "-MF", "-MT", "-MQ"):
-            compile_flags.extend((arg, next(args)))
-        elif arg in ("-MD", "-MMD", "-MP"):
-            compile_flags.append(arg)
-        elif arg in ("-target", "--target", "-isysroot", "--sysroot", "-arch"):
-            value = next(args)
-            compile_flags.extend((arg, value))
-            link_flags.extend((arg, value))
-        elif arg in ("-L", "-l", "-framework", "-F"):
-            link_flags.extend((arg, next(args)))
-        elif (arg.startswith(("-Wl,", "-L", "-l", "-F", "-fuse-ld=")) or
-              arg in ("-shared", "-dynamiclib", "-static", "-pie", "-rdynamic", "-pthread")):
-            link_flags.append(arg)
-            if arg == "-pthread":
-                compile_flags.append(arg)
-        elif arg.startswith(("--target=", "--sysroot=", "-mmacosx-version-min=", "-mios-version-min=")):
-            compile_flags.append(arg)
-            link_flags.append(arg)
-        elif arg.endswith(".c") and not arg.startswith("-"):
-            sources.append(Path(arg))
-        elif (not arg.startswith("-") and
-              (arg.endswith((".o", ".obj", ".a", ".so", ".dylib", ".lib")) or
-               re.fullmatch(r".+\.so(?:\.[0-9]+)+", Path(arg).name))):
-            objects.append(arg)
-        elif arg.startswith(("-O", "-g", "-D", "-I", "-U", "-W", "-std=", "-m", "-f")):
-            compile_flags.append(arg)
+            inv.compile_only = True
         else:
-            raise VerificationError(f"unsupported driver argument: {arg}")
-    forbidden = re.compile(r"(@|flto|fpass-plugin|fplugin|ffunction-sections|fdata-sections|"
-                           r"fsanitize|fprofile|fpatchable-function|fno-pic|fno-PIC|"
-                           r"--icf|--gc-sections|-dead_strip|--emit-relocs|--relax|--section-start|"
-                           r"-order_file|--symbol-ordering-file|--script|-T,|--defsym|--wrap)")
-    require(not any(forbidden.search(arg) for arg in arguments),
-            "LTO, instrumentation, section rewriting, interposition and link folding require another qualified profile")
-    require(bool(sources or objects), "no C sources or object inputs")
-    require(not compile_only or (len(sources) == 1 and not objects), "-c requires exactly one C source")
-    require(not any(arg == "-O0" for arg in compile_flags), "managed profile requires -O1 or higher")
-    if not any(arg.startswith("-O") for arg in compile_flags):
-        compile_flags.append("-O2")
-    if llvm == Path("."):
-        clang = shutil.which(os.environ.get("LLAM_CLANG", "clang"))
-        require(clang is not None, "clang is unavailable")
-        llvm = Path(clang).resolve().parent
-    if not plugin_value:
-        here = Path(__file__).resolve().parent
-        prefix = here.parent.parent
-        candidates = [here / "llam_managed_pass.so", here / "llam_managed_pass.dylib",
-                      prefix / "build-preempt-tools" / "llam_managed_pass.so",
-                      prefix / "build-preempt-tools" / "llam_managed_pass.dylib"]
-        library_dirs = [prefix / "lib" / "llam", prefix / "lib64" / "llam",
-                        *sorted(prefix.glob("lib/*/llam"))]
-        candidates.extend(directory / ("llam_managed_pass" + suffix)
-                          for directory in library_dirs for suffix in (".so", ".dylib"))
-        plugin_value = str(next((p for p in candidates if p.is_file()), ""))
-    plugin = Path(plugin_value)
-    require(plugin.is_file(), "LLVM managed pass is unavailable; set LLAM_MANAGED_PLUGIN")
+            collect_compiler_input(inv, arg, args)
+
+    require(bool(inv.sources or inv.objects), "no C sources or object inputs")
+    require(not inv.compile_only or (len(inv.sources) == 1 and not inv.objects), "-c requires exactly one C source")
+    require("-O0" not in inv.compile_flags, "managed profile requires -O1 or higher")
+    if not any(arg.startswith("-O") for arg in inv.compile_flags):
+        inv.compile_flags.append("-O2")
+    inv.llvm, inv.plugin = find_llvm(inv.llvm), find_managed_plugin(plugin_value)
     if output is None:
-        output = sources[0].with_suffix(".o") if compile_only else Path("a.out")
+        output = inv.sources[0].with_suffix(".o") if inv.compile_only else Path("a.out")
     require(output.parent.is_dir() and not output.is_symlink(), "output parent must exist; symlink output refused")
-    return Invocation(mode, llvm, plugin.resolve(), output, compile_only, sources, objects,
-                      compile_flags, link_flags)
+    inv.output = output
+    return inv
 
 
-def run(command: list[str], env: dict[str, str]) -> None:
+def run(command: Sequence[str | Path], env: dict[str, str]) -> None:
     subprocess.run(command, env=env, check=True)
 
 
@@ -151,17 +191,19 @@ def target_triple(clang: Path, link_flags: list[str]) -> str:
     return triple
 
 
-def compile_invocation(inv: Invocation) -> None:
-    clang, llc, objdump = (inv.llvm / name for name in ("clang", "llc", "llvm-objdump"))
-    for tool in (clang, llc, objdump):
-        version = subprocess.run([str(tool), "--version"], check=True, text=True,
-                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE).stdout
-        require(re.search(r"\b23\.1\.2\b", version) is not None, f"{tool.name} must be LLVM 23.1.2")
-    env = os.environ.copy()
-    env.pop("LLAM_MANAGED_REQUIRED", None)
-    if inv.mode == "required":
-        env["LLAM_MANAGED_REQUIRED"] = "1"
-    triple = target_triple(clang, inv.link_flags)
+def check_toolchain(plugin: Path, tools: tuple[Path, ...]) -> None:
+    stamp = plugin.with_name(plugin.name + ".llvm-version")
+    version = stamp.read_text(encoding="ascii").strip() if stamp.is_file() else "23.1.2"
+    require(re.fullmatch(r"23\.1\.\d+", version) is not None and int(version.split(".")[-1]) >= 2,
+            f"unqualified LLVM toolchain: {version!r}")
+    pattern = r"\b(?:version|LLD)\s+" + re.escape(version) + r"(?=\s|$)"
+    for tool in tools:
+        result = subprocess.run([str(tool), "--version"], check=False, text=True, capture_output=True)
+        require(result.returncode == 0, f"{tool} --version failed ({result.returncode}): {result.stderr.strip()}")
+        require(re.search(pattern, result.stdout) is not None, f"{tool.name} must match plugin LLVM {version}")
+
+
+def target_profile_flags(inv: Invocation, triple: str) -> list[str]:
     if "apple" in triple and sys.platform == "darwin" and not any(
             arg in ("-isysroot", "--sysroot") or arg.startswith("--sysroot=") for arg in inv.compile_flags):
         sdk = os.environ.get("SDKROOT") or subprocess.run(
@@ -183,41 +225,181 @@ def compile_invocation(inv: Invocation) -> None:
         # baseline equivalents retain C acquire/release semantics.
         profile_flags.extend(("-Xclang", "-target-feature", "-Xclang", "-rcpc",
                               "-Xclang", "-target-feature", "-Xclang", "-rcpc-immo"))
+        # An LL/SC reservation cannot survive capture, and outlined atomics
+        # introduce native helper calls. Emit LSE where an atomic needs it.
+        profile_flags.extend(("-Xclang", "-target-feature", "-Xclang", "+lse"))
+    return profile_flags
+
+
+def llvm_tool(inv: Invocation, name: str) -> Path:
+    return inv.llvm / (name + (".exe" if os.name == "nt" else ""))
+
+
+def compile_source(inv: Invocation, source: Path, ir: Path, profile: list[str], env: dict[str, str]) -> None:
+    fiber_sanitizer = FIBER_SANITIZER_FLAGS.intersection(inv.compile_flags)
+    raw = ir.with_suffix(".instrumented.ll") if fiber_sanitizer else ir
+    if fiber_sanitizer:
+        action = ["-S"]
+        if "-fsanitize=address" in fiber_sanitizer:
+            action.extend(["-mllvm", "-asan-stack-dynamic-alloca=false"])
+    else:
+        action = ["-c", "-flto=" + inv.lto] if inv.lto else ["-S", "-fpass-plugin=" + str(inv.plugin)]
+    run([str(llvm_tool(inv, "clang")), *inv.compile_flags, *profile, "-fno-crash-diagnostics",
+         "-fno-jump-tables", "-fno-optimize-sibling-calls", *action,
+         "-emit-llvm", str(source), "-o", str(raw)], env)
+    if fiber_sanitizer:
+        opt = llvm_tool(inv, "opt")
+        check_toolchain(inv.plugin, (opt,))
+        run([str(opt), "-load-pass-plugin=" + str(inv.plugin),
+             "-passes=llam-managed,simplifycfg,verify", "-S", str(raw), "-o", str(ir)], env)
+
+
+def emit_managed_object(inv: Invocation, ir: Path, obj: Path, env: dict[str, str]) -> None:
+    llc = str(llvm_tool(inv, "llc"))
+    mir, labelled = (ir.with_suffix(suffix) for suffix in (".mir", ".labelled.mir"))
+    selection = {"fast": ["--fast-isel"], "global": ["--global-isel", "--global-isel-abort=0"],
+                 "dag": ["--global-isel=false", "--fast-isel=false"]}
+    base = [llc, "--enable-new-pm=0", "-relocation-model=pic", *selection.get(inv.selector, [])]
+    run([*base, "-O2", "-stop-after=unpack-mi-bundles", str(ir), "-o", str(mir)], env)
+    run([*base, "-load=" + str(inv.plugin), "-run-pass=llam-managed-machine",
+         "-verify-machineinstrs", str(mir), "-o", str(labelled)], env)
+    run([*base, "-start-after=unpack-mi-bundles", "-verify-machineinstrs",
+         "-filetype=obj", str(labelled), "-o", str(obj)], env)
+    if verifier := installed_verifier():
+        run_native_verifier(verifier, obj, "--verify-object-if-managed")
+
+
+def is_bitcode(path: str) -> bool:
+    with Path(path).open("rb") as stream:
+        return stream.read(4) in (b"BC\xc0\xde", b"\xde\xc0\x17\x0b")
+
+
+def qualify_lto_module(inv: Invocation, optimized: Path, output: Path, env: dict[str, str]) -> str:
+    qualified = output.with_suffix(".qualified.bc")
+    run([str(llvm_tool(inv, "opt")), "-load-pass-plugin=" + str(inv.plugin),
+         "-passes=elim-avail-extern,llam-managed,verify", str(optimized), "-o", str(qualified)], env)
+    emit_managed_object(inv, qualified, output, env)
+    return str(output)
+
+
+def link_full_lto(inv: Invocation, root: Path, inputs: list[Path], env: dict[str, str]) -> list[str]:
+    link, opt = (llvm_tool(inv, tool) for tool in ("llvm-link", "opt"))
+    check_toolchain(inv.plugin, (link, opt))
+    linked, optimized = (root / (name + ".bc") for name in ("linked", "optimized"))
+    run([str(link), *inputs, "-o", str(linked)], env)
+    # Qualify after whole-module optimization. Neither the native linker nor an
+    # optimization pass may rewrite code after the final-machine certificates.
+    run([str(opt), "-passes=verify,lto<O2>,verify", str(linked), "-o", str(optimized)], env)
+    return [qualify_lto_module(inv, optimized, root / "managed-lto.o", env)]
+
+
+def link_thin_lto(inv: Invocation, root: Path, inputs: list[Path], native: list[str],
+                  triple: str, env: dict[str, str]) -> list[str]:
+    darwin = "apple" in triple
+    require(darwin or "linux" in triple, "managed ThinLTO requires a Mach-O or ELF LLD target")
+    linker = llvm_tool(inv, "ld64.lld" if darwin else "ld.lld")
+    if not linker.is_file():
+        found = shutil.which(linker.name)
+        require(found is not None, f"managed ThinLTO requires {linker.name}")
+        linker = Path(found).absolute()
+    check_toolchain(inv.plugin, (linker, llvm_tool(inv, "opt")))
+
+    staged = []
+    for index, bitcode in enumerate(inputs):
+        # LLD names its ThinLTO snapshots beside the input object. Stage only
+        # bitcode that this invocation owns, even for a separately compiled TU.
+        path = root / f"{root.name}-thin-{index}.o"
+        if bitcode.parent == root:
+            bitcode.rename(path)
+        else:
+            shutil.copyfile(bitcode, path)
+        staged.append(path)
+
+    names = ",".join(path.name for path in staged)
+    save = "-save-temps" if darwin else "--save-temps=opt"
+    # Resolve weak, exported and native definitions with the actual link inputs.
+    # Filter LLD's snapshots to the staged modules so linked libraries never
+    # acquire adjacent temporary files. Stop the backend before native codegen.
+    prefix = "_" if darwin else ""
+    # These guards are referenced by qualification, after the ThinLTO
+    # optimizer has decided which definitions must survive.
+    retain = f"-Wl,-u,{prefix}llam_managed_native_enter,-u,{prefix}llam_managed_native_leave"
+    run([llvm_tool(inv, "clang"), *staged, *native, *inv.link_flags, *native_link_flags(inv, triple),
+         retain, "--ld-path=" + str(linker), f"-Wl,{save},--lto-emit-llvm",
+         "-Xlinker", "-mllvm", "-Xlinker", "-filter-save-modules=" + names,
+         "-o", str(root / "thin-link")], env)
+
+    outputs = []
+    for index, module in enumerate(staged):
+        optimized = module.with_name(module.name + ".4.opt.bc")
+        require(optimized.is_file(), "ThinLTO link requires ThinLTO bitcode for each managed input")
+        outputs.append(qualify_lto_module(inv, optimized, root / f"managed-thin-{index}.o", env))
+    return outputs
+
+
+def native_link_flags(inv: Invocation, triple: str) -> list[str]:
+    if "linux" in triple:
+        return ["-Wl,--build-id=uuid", "-Wl,-z,separate-code,-z,relro,-z,now",
+                "-Wl,--export-dynamic-symbol=__llam_managed_anchor_*"]
+    if "windows" in triple or "mingw" in triple:
+        return ["-Wl,--build-id"]
+    if "apple" in triple:
+        if any(flag in ("-shared", "-dynamiclib") for flag in inv.link_flags):
+            if not any("-install_name" in flag.split(",") for flag in inv.link_flags):
+                return ["-Xlinker", "-install_name", "-Xlinker", "@rpath/" + inv.output.name]
+        else:
+            return ["-Wl,-export_dynamic"]
+    return []
+
+
+def compile_invocation(inv: Invocation) -> None:
+    clang, llc, objdump = (llvm_tool(inv, name) for name in ("clang", "llc", "llvm-objdump"))
+    check_toolchain(inv.plugin, (clang, llc, objdump))
+    env = os.environ.copy()
+    env.pop("LLAM_MANAGED_REQUIRED", None)
+    if inv.mode == "required":
+        env["LLAM_MANAGED_REQUIRED"] = "1"
+    triple = target_triple(clang, inv.link_flags)
+    if UBSAN_REPORT.issubset(inv.compile_flags):
+        require("linux" in triple or "apple" in triple,
+                "managed minimal UBSan runtime is qualified on Linux and macOS")
+    if FIBER_SANITIZER_FLAGS.intersection(inv.compile_flags):
+        require("linux" in triple or "apple" in triple,
+                "managed ASan and TSan require a Linux or macOS fiber runtime")
+        require(not inv.lto, "managed ASan and TSan require per-module instruction qualification")
+    profile_flags = target_profile_flags(inv, triple)
+    platform_flags = native_link_flags(inv, triple)
     with tempfile.TemporaryDirectory(prefix=".llam-managed-", dir=inv.output.parent) as temp:
         root = Path(temp)
         compiled = []
+        modules = []
         for index, source in enumerate(inv.sources):
-            ir, mir, labelled, obj = (root / f"{index}.{suffix}" for suffix in ("ll", "mir", "labelled.mir", "o"))
-            run([str(clang), *inv.compile_flags, *profile_flags, "-fno-crash-diagnostics", "-fno-jump-tables",
-                 "-fno-optimize-sibling-calls", "-fpass-plugin=" + str(inv.plugin),
-                 "-S", "-emit-llvm", str(source), "-o", str(ir)], env)
-            run([str(llc), "--enable-new-pm=0", "-O2", "-relocation-model=pic",
-                 "-stop-after=unpack-mi-bundles", str(ir), "-o", str(mir)], env)
-            run([str(llc), "--enable-new-pm=0", "-relocation-model=pic", "-load=" + str(inv.plugin),
-                 "-run-pass=llam-managed-machine", "-verify-machineinstrs", str(mir), "-o", str(labelled)], env)
-            run([str(llc), "--enable-new-pm=0", "-relocation-model=pic", "-start-after=unpack-mi-bundles",
-                 "-verify-machineinstrs", "-filetype=obj", str(labelled), "-o", str(obj)], env)
-            compiled.append(str(obj))
+            ir = root / f"{index}.{'bc' if inv.lto else 'll'}"
+            compile_source(inv, source, ir, profile_flags, env)
+            modules.append(ir)
+            if not inv.lto:
+                obj = ir.with_suffix(".o")
+                emit_managed_object(inv, ir, obj, env)
+                compiled.append(str(obj))
         if inv.compile_only:
-            os.replace(compiled[0], inv.output)
+            os.replace(modules[0] if inv.lto else compiled[0], inv.output)
             return
+        native = []
+        for path in inv.objects:
+            if inv.lto and is_bitcode(path):
+                modules.append(Path(path).absolute())
+            else:
+                native.append(path)
+        if inv.lto:
+            require(bool(modules), "LTO requires managed source or bitcode inputs")
+            compiled = (link_thin_lto(inv, root, modules, native, triple, env)
+                        if inv.lto == "thin" else link_full_lto(inv, root, modules, env))
         result = root / ("linked-image.exe" if "windows" in triple or "mingw" in triple else "linked-image")
-        platform_flags = []
-        if "linux" in triple or "bsd" in triple:
-            platform_flags.append("-Wl,--build-id=uuid")
-            platform_flags.append("-Wl,-z,separate-code,-z,relro,-z,now")
-            platform_flags.append("-Wl,--export-dynamic-symbol=__llam_managed_anchor_*")
-        elif "windows" in triple or "mingw" in triple:
-            platform_flags.append("-Wl,--build-id")
-        elif "apple" in triple and not any(flag in ("-shared", "-dynamiclib") for flag in inv.link_flags):
-            platform_flags.append("-Wl,-export_dynamic")
-        run([str(clang), *compiled, *inv.objects, *inv.link_flags, *platform_flags,
+        run([str(clang), *compiled, *native, *inv.link_flags, *platform_flags,
              "-o", str(result)], env)
-        report = verify(result, objdump, seal=True)
+        verifier = installed_verifier()
+        report = run_native_verifier(verifier, result, "--seal-and-verify") if verifier else seal_and_verify(result, objdump)
         require(inv.mode != "required" or report["managed_entries"] > 0, "no eligible managed entries")
-        if report["format"] == "macho" and sys.platform == "darwin":
-            run(["/usr/bin/codesign", "--force", "--sign", "-", str(result)], env)
-        verify(result, objdump)
         os.replace(result, inv.output)
 
 

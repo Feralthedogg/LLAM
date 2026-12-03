@@ -170,12 +170,7 @@ int llam_cond_wait_impl(llam_cond_t *cond, llam_mutex_t *mutex, bool has_deadlin
     }
 
     pthread_mutex_lock(&mutex->lock);
-    mutex_waiter = llam_wait_queue_pop_head(&mutex->waiters);
-    if (mutex_waiter != NULL) {
-        atomic_store(&mutex->owner, (uintptr_t)mutex_waiter->task);
-    } else {
-        atomic_store(&mutex->owner, (uintptr_t)0);
-    }
+    mutex_waiter = llam_mutex_release_locked(mutex);
     pthread_mutex_unlock(&mutex->lock);
     atomic_store_explicit(&task->task_class,
                           atomic_load_explicit(&task->base_task_class, memory_order_acquire),

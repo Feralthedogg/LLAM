@@ -26,10 +26,13 @@
 #include <stdatomic.h>
 #include <ucontext.h>
 
+/* Inline record space after FPSIMD, the SVE header and the terminator. */
+enum { LLAM_LINUX_ARM64_SVE_PAYLOAD_MAX = 4096U - 528U - 16U - 16U };
+
 /* A native payload, not an old signal frame. In particular, uc_stack, uc_link,
  * frame cookies/pointers, record headers and restorer state are never retained.
  * The owner pins this storage, the G stack, M continuation and request before
- * signal publication, and enforces origin-M identity outside this transport.
+ * signal publication. It verifies the destination M's profile before handoff.
  * PSTATE admits NZCV|SSBS only. The WHOLE native-thread profile (LLAM, Gs, peers,
  * callbacks, signal handlers and external agents) must not change speculation
  * policy or directly manage SSBS while continuations exist. This preserves
@@ -45,13 +48,15 @@ typedef struct llam_linux_arm64_async_machine {
     uint32_t fpsr;
     int entry_errno;
     bool valid;
-    uint16_t sve_vl; /* Zero without SVE; otherwise an inactive header's VL. */
+    uint16_t sve_vl;
+    uint16_t sve_payload_size;
+    unsigned char sve[LLAM_LINUX_ARM64_SVE_PAYLOAD_MAX];
 } llam_linux_arm64_async_machine_t;
 
 /* Bounded async-signal-safe transport. Return an error NUMBER, without changing
  * errno or publishing ownership. Failure never changes the input frame or out.
- * FPSIMD and an inactive SVE header are supported. Live SVE/SME/unknown state
- * defers; vector-length policy must match the fresh origin-M frame.
+ * FPSIMD and inline, non-streaming SVE are supported. Extra records, SME,
+ * and unknown state defer. The vector length must match the fresh M frame.
  * The caller captures entry errno before any handler work and returns normally
  * from the handler after success. Do not call a restorer or replay an old frame.
  * All arguments must be disjoint, owned, prevalidated readable/writable storage. */
@@ -65,6 +70,9 @@ int llam_linux_arm64_async_redirect(ucontext_t *frame,
                                   const sigset_t *scheduler_mask);
 int llam_linux_arm64_async_restore(ucontext_t *fresh_frame,
                                  const llam_linux_arm64_async_machine_t *machine);
+bool llam_linux_arm64_async_migration_compatible(
+    const llam_linux_arm64_async_machine_t *machine,
+    const llam_linux_arm64_async_machine_t *target_probe);
 
 extern void llam_linux_arm64_async_restore_scheduler(void);
 extern void llam_linux_arm64_async_save_gate(llam_ctx_t *scheduler, atomic_uint *phase);

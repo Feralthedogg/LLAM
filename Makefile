@@ -27,7 +27,7 @@ TESTHOOK_OBJDIR ?= $(OBJDIR)-testhooks
 SHARED_CPPFLAGS ?= $(CPPFLAGS) -DLLAM_BUILD_SHARED
 PICFLAGS ?= -fPIC -fvisibility=hidden
 LLAM_ABI_MAJOR ?= 2
-LLAM_VERSION ?= 3.0.0
+LLAM_VERSION ?= 3.0.1
 SANITIZER_TARGETS_ENABLED ?= 0
 LLAM_EXPERIMENTAL_ASYNC_PREEMPT ?= auto
 LLAM_PREEMPT_TOOLING ?= off
@@ -311,7 +311,7 @@ ifneq ($(filter x86_64 aarch64 arm64,$(UNAME_M)),)
 LLAM_EXPERIMENTAL_ASYNC_PREEMPT := 1
 endif
 else ifeq ($(HOST_PLATFORM),darwin)
-ifneq ($(filter arm64 aarch64,$(UNAME_M)),)
+ifneq ($(filter arm64 aarch64 x86_64,$(UNAME_M)),)
 LLAM_EXPERIMENTAL_ASYNC_PREEMPT := 1
 endif
 endif
@@ -514,6 +514,7 @@ RUNTIME_COMMON_OBJS = \
 	$(OBJDIR)/src/core/sync/sync.o \
 	$(OBJDIR)/src/core/sync/mutex_lifecycle.o \
 	$(OBJDIR)/src/core/sync/mutex.o \
+	$(OBJDIR)/src/core/sync/rwlock.o \
 	$(OBJDIR)/src/core/sync/cond_lifecycle.o \
 	$(OBJDIR)/src/core/sync/cond.o \
 	$(OBJDIR)/src/core/sync/channel_cache.o \
@@ -547,6 +548,9 @@ RUNTIME_COMMON_OBJS = \
 	$(OBJDIR)/src/io/api/blocking_ops.o \
 	$(OBJDIR)/src/io/api/blocking_file_ops.o \
 	$(OBJDIR)/src/io/api/blocking_wrappers.o \
+	$(OBJDIR)/src/io/api/filesystem.o \
+	$(OBJDIR)/src/io/api/bounded_file.o \
+	$(OBJDIR)/src/io/api/process.o \
 	$(OBJDIR)/src/io/buffer/buffer_registry.o \
 	$(OBJDIR)/src/io/api/owned.o \
 	$(OBJDIR)/src/io/api/datagram.o \
@@ -2403,6 +2407,7 @@ test-asan:
 	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./asan-test_managed_foreign_internal; \
 	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./asan-test_capsule_pool_internal; \
 	ASAN_OPTIONS=halt_on_error=1:handle_abort=1:allow_addr2line=1 UBSAN_OPTIONS=halt_on_error=1 LLAM_MANAGED_SCHEDULER_VERBOSE=1 ./asan-test_managed_scheduler_internal; \
+	ASAN_OPTIONS=halt_on_error=1:detect_stack_use_after_return=1 ./asan-test_managed_scheduler_internal --sanitizer-fibers || test $$? -eq 77; \
 	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./asan-test_io_watch_index || test $$? -eq 77; \
 	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./asan-test_large_select || test $$? -eq 77; \
 	ASAN_OPTIONS=halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1 ./asan-test_runtime_api_edges; \
@@ -2483,6 +2488,7 @@ test-tsan:
 		CFLAGS="$$tsan_cflags" \
 		LDLIBS="$(LDLIBS) -fsanitize=thread"; \
 	TSAN_OPTIONS=halt_on_error=1 ./tsan-test_runtime_core; \
+	TSAN_OPTIONS=halt_on_error=1 ./tsan-test_managed_scheduler_internal --sanitizer-fibers || test $$? -eq 77; \
 	TSAN_OPTIONS=halt_on_error=1 ./tsan-test_runtime_shutdown_internal; \
 	TSAN_OPTIONS=halt_on_error=1 ./tsan-test_watchdog_liveness_internal; \
 	TSAN_OPTIONS=halt_on_error=1 ./tsan-test_worker_identity_internal; \
@@ -3393,10 +3399,11 @@ $(OBJDIR)/tests/test_borrowed_lifetime.o: CPPFLAGS += -DLLAM_ENABLE_TEST_HOOKS=1
 test_borrowed_lifetime: $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_borrowed_lifetime.o $(OBJDIR)/tests/borrowed_io_lifetime.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
-test_execution_controls: $(RUNTIME_OBJS) $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o
+test_execution_controls: $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
 $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o: tests/execution_controls_internal.h tests/fixtures/managed/execution_controls.h
+$(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o: CPPFLAGS += -DLLAM_ENABLE_TEST_HOOKS=1
 
 test_scope_values: $(RUNTIME_OBJS) $(OBJDIR)/tests/test_scope_values.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
@@ -3415,7 +3422,7 @@ example_scoped_results: $(RUNTIME_OBJS) $(OBJDIR)/examples/scoped_results.o
 asan-test_borrowed_lifetime: require-sanitizer-target $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_borrowed_lifetime.o $(OBJDIR)/tests/borrowed_io_lifetime.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
-asan-test_execution_controls: require-sanitizer-target $(RUNTIME_OBJS) $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o
+asan-test_execution_controls: require-sanitizer-target $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_execution_controls.o $(OBJDIR)/tests/local_executor_cases.o
 	$(CC) $(CFLAGS) -o $@ $(filter %.o,$^) $(LDLIBS)
 
 asan-test_scope: require-sanitizer-target $(RUNTIME_TESTHOOK_OBJS) $(OBJDIR)/tests/test_scope.o

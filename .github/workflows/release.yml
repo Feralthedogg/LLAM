@@ -26,7 +26,7 @@ on:
       - '[0-9]+.[0-9]+.[0-9]+*'
 
 env:
-  LLAM_CI_VERSION: "3.0.0"
+  LLAM_CI_VERSION: "3.0.1"
 
 jobs:
   build-artifacts:
@@ -39,15 +39,21 @@ jobs:
           - target: linux-x86_64
             runner: ubuntu-24.04
             cc: gcc
+            llvm_archive: LLVM-23.1.2-Linux-X64.tar.zst
+            llvm_sha256: 6382de1c1a210ce5a5cc49d18bc8444d137742e7cbf9b19f4ae602bb1ab52534
           - target: linux-aarch64
             runner: ubuntu-24.04-arm
             cc: gcc
+            llvm_archive: LLVM-23.1.2-Linux-ARM64.tar.zst
+            llvm_sha256: 143308c82f8e21707be7fdc135d5e0ddd9a46a377ca9f38befc716fd842cb59b
           - target: macos-x86_64
             runner: macos-15-intel
             cc: clang
           - target: macos-aarch64
             runner: macos-26
             cc: clang
+            llvm_archive: LLVM-23.1.2-macOS-ARM64.tar.xz
+            llvm_sha256: d7c26fc6177e42842e2d1ffaad31aec057c56a924392b1a23d830abe2c5d53b1
           - target: windows-x86_64
             runner: windows-2022
             cc: msvc
@@ -61,7 +67,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential ca-certificates cmake git python3 xz-utils
+          sudo apt-get install -y --no-install-recommends build-essential ca-certificates cmake curl git python3 xz-utils zstd libffi-dev libedit-dev libxml2-dev zlib1g-dev libzstd-dev
 
       - name: Build liburing
         if: runner.os == 'Linux'
@@ -82,7 +88,7 @@ jobs:
         if: runner.os != 'Windows'
         timeout-minutes: 20
         run: |
-          version="3.0.0"
+          version="$LLAM_CI_VERSION"
           if [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ]; then
             version="${GITHUB_REF_NAME#v}"
           fi
@@ -107,10 +113,101 @@ jobs:
           LLAM_STRESS_DYNAMIC_LIVE_POLL_MONITOR_US=1000 \
           ./stress
 
+      - name: Restore pinned LLVM for Intel macOS
+        if: matrix.target == 'macos-x86_64'
+        id: intel-llvm
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ${{ runner.temp }}/llam-llvm-intel/build/bin
+            ${{ runner.temp }}/llam-llvm-intel/build/include
+            ${{ runner.temp }}/llam-llvm-intel/build/lib
+            ${{ runner.temp }}/llam-llvm-intel/source/llvm/include
+          key: llvm-macos-15-intel-${{ hashFiles('scripts/build_managed_llvm_darwin_x86_64.sh') }}
+
+      - name: Build pinned LLVM for Intel macOS
+        if: matrix.target == 'macos-x86_64' && steps.intel-llvm.outputs.cache-hit != 'true'
+        timeout-minutes: 150
+        run: bash scripts/build_managed_llvm_darwin_x86_64.sh "$RUNNER_TEMP/llam-llvm-intel"
+
+      - name: Save pinned LLVM for Intel macOS
+        if: matrix.target == 'macos-x86_64' && steps.intel-llvm.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ${{ runner.temp }}/llam-llvm-intel/build/bin
+            ${{ runner.temp }}/llam-llvm-intel/build/include
+            ${{ runner.temp }}/llam-llvm-intel/build/lib
+            ${{ runner.temp }}/llam-llvm-intel/source/llvm/include
+          key: ${{ steps.intel-llvm.outputs.cache-primary-key }}
+
+      - name: Check the native Intel LLVM toolchain
+        if: matrix.target == 'macos-x86_64'
+        run: |
+          work="$RUNNER_TEMP/llam-llvm-intel"
+          llvm="$work/build"
+          test "$("$llvm/bin/llvm-config" --version)" = 23.1.2
+          test "$(lipo -archs "$llvm/lib/libLLVM.dylib")" = x86_64
+          # The generated LLVMConfig.cmake includes this source-tree module.
+          module="$work/source/llvm/cmake/modules/LLVM-Config.cmake"
+          if [ ! -f "$module" ]; then
+            mkdir -p "$(dirname "$module")"
+            curl --fail --location --retry 3 --output "$module" \
+              https://raw.githubusercontent.com/llvm/llvm-project/llvmorg-23.1.2/llvm/cmake/modules/LLVM-Config.cmake
+          fi
+          printf '%s  %s\n' 498af69125618f73bce3c81440db92f22148a601f8caa3d34ad3f83b77586b98 "$module" | shasum -a 256 --check
+          printf 'LLAM_INTEL_LLVM_PREFIX=%s\n' "$llvm" >> "$GITHUB_ENV"
+
+      - name: Build and qualify managed producer
+        if: matrix.llvm_archive != '' || matrix.target == 'macos-x86_64'
+        timeout-minutes: 20
+        env:
+          LLVM_ARCHIVE: ${{ matrix.llvm_archive }}
+          LLVM_SHA256: ${{ matrix.llvm_sha256 }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          set -euo pipefail
+          llvm_prefix="${LLAM_INTEL_LLVM_PREFIX:-$RUNNER_TEMP/llam-llvm}"
+          if [ -n "$LLVM_ARCHIVE" ]; then
+            archive="$(mktemp "$RUNNER_TEMP/llam-llvm.XXXXXX")"
+            trap 'rm -f "$archive"' EXIT
+            mkdir -p "$llvm_prefix"
+            curl --fail --location --retry 3 --output "$archive" \
+              "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.2/$LLVM_ARCHIVE"
+            if [ "$RUNNER_OS" = "macOS" ]; then
+              printf '%s  %s\n' "$LLVM_SHA256" "$archive" | shasum -a 256 --check
+              tar -xf "$archive" --strip-components=1 -C "$llvm_prefix"
+            else
+              printf '%s  %s\n' "$LLVM_SHA256" "$archive" | sha256sum --check --strict
+              zstd --decompress --long=30 --stdout "$archive" | \
+                tar --extract --file - --strip-components=1 --directory "$llvm_prefix"
+            fi
+          fi
+          linker_options=()
+          verifier_options=()
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            linker_options=("-DCMAKE_EXE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld"
+                            "-DCMAKE_MODULE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld")
+          fi
+          if [ "${{ matrix.target }}" = "macos-x86_64" ]; then
+            verifier_options=(-DLLAM_MANAGED_VERIFY_STATIC_LLVM=ON)
+          fi
+          build="$PWD/build/release-managed"
+          cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER="$llvm_prefix/bin/clang" \
+            -DCMAKE_CXX_COMPILER="$llvm_prefix/bin/clang++" \
+            -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm" \
+            "${linker_options[@]}" \
+            "${verifier_options[@]}" \
+            -DLLAM_MANAGED_TOOLING=required -DLLAM_PREEMPT_TOOLING=off
+          cmake --build "$build" --target llam_managed_pass llam_managed_verify --parallel 2
+          ctest --test-dir "$build" --output-on-failure --no-tests=error -R '^test_managed_(compiler|native_verify)$'
+          printf 'LLAM_MANAGED_PLUGIN_PATH=%s\n' "$build/llam_managed_pass.so" >> "$GITHUB_ENV"
+
       - name: Package POSIX release archive
         if: runner.os != 'Windows'
         run: |
-          version="3.0.0"
+          version="$LLAM_CI_VERSION"
           if [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ]; then
             version="${GITHUB_REF_NAME#v}"
           fi
@@ -150,6 +247,28 @@ jobs:
           test "$(cat "$tmp/prefix-success/share/llam/VERSION")" = "$package_version"
           test "$(cat "$tmp/prefix-success/share/llam/ABI_MAJOR")" = "2"
           test "$(cat "$tmp/prefix-success/share/llam/LIBRARY_VERSION")" = "$version"
+          if [ -n "${LLAM_MANAGED_PLUGIN_PATH:-}" ]; then
+            cmp "$LLAM_MANAGED_PLUGIN_PATH" "$tmp/prefix-success/lib/llam/llam_managed_pass.so"
+            cmp "$LLAM_MANAGED_PLUGIN_PATH.llvm-version" \
+              "$tmp/prefix-success/lib/llam/llam_managed_pass.so.llvm-version"
+            "$tmp/prefix-success/bin/llam-managed-clang" --help
+            "$tmp/prefix-success/bin/llam-managed-verify" --help
+          fi
+          if [ "${{ matrix.target }}" = "macos-x86_64" ]; then
+            test -n "$LLAM_MANAGED_PLUGIN_PATH"
+            test "$(lipo -archs "$tmp/prefix-success/lib/llam/llam_managed_pass.so")" = x86_64
+            test "$(lipo -archs "$tmp/prefix-success/bin/llam-managed-verify")" = x86_64
+            cat > "$tmp/probe.c" <<'EOF'
+          void llam_managed_native_enter(void) {}
+          void llam_managed_native_leave(void) {}
+          __attribute__((noinline)) int transform(int value) { return value * 11 + 7; }
+          int main(int argc, char **argv) { (void)argv; return transform(argc) != 18; }
+          EOF
+            LLAM_LLVM_BIN="$LLAM_INTEL_LLVM_PREFIX/bin" "$tmp/prefix-success/bin/llam-managed-clang" \
+              "$tmp/probe.c" -o "$tmp/probe"
+            "$tmp/prefix-success/bin/llam-managed-verify" "$tmp/probe"
+            "$tmp/probe"
+          fi
           cmp LICENSE "$tmp/prefix-success/share/llam/LICENSE"
           cmp NOTICE \
             "$tmp/prefix-success/share/llam/NOTICE"
@@ -194,6 +313,30 @@ jobs:
           $env:LLAM_BENCH_ONLY = "spawn_join"
           .\build\release-windows\Release\bench.exe
 
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        if: runner.os == 'Windows'
+        with:
+          msystem: UCRT64
+          update: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+            mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-llvm
+
+      - name: Build Windows managed producer
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          build=build/release-windows-managed
+          cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_C_COMPILER=gcc -DCMAKE_CXX_COMPILER=clang++ -DLLAM_MANAGED_TOOLING=required \
+            -DLLVM_DIR="$(cygpath -am /ucrt64/lib/cmake/llvm)"
+          cmake --build "$build" --parallel 4 --target llam_managed_pass llam_managed_verify
+          printf 'LLAM_WINDOWS_LLVM_BIN=%s\n' "$(cygpath -aw /ucrt64/bin)" >> "$GITHUB_ENV"
+
       - name: Package Windows release archive
         if: runner.os == 'Windows'
         shell: pwsh
@@ -210,7 +353,9 @@ jobs:
             $version = $tagName -replace '^v', ''
             $releaseVersion = $tagName
           }
-          .\scripts\package_release_windows.ps1 -Target "${{ matrix.target }}" -BuildDir "build\release-windows" -Configuration Release -Version $releaseVersion -LibraryVersion $version
+          .\scripts\package_release_windows.ps1 -Target "${{ matrix.target }}" -BuildDir "build\release-windows" `
+            -Configuration Release -ManagedBuildDir "build\release-windows-managed" `
+            -Version $releaseVersion -LibraryVersion $version
           $packageVersion = $releaseVersion -replace '^v', ''
           $archive = "target\dist\llam-$packageVersion-${{ matrix.target }}.zip"
           $tmp = Join-Path $env:RUNNER_TEMP "llam-windows-package-smoke"
@@ -249,6 +394,11 @@ jobs:
           }
           $successPrefix = Join-Path $tmp "prefix-success"
           & (Join-Path $root "install.ps1") -Prefix $successPrefix -Force
+          $env:PATH = "$env:LLAM_WINDOWS_LLVM_BIN;$env:PATH"
+          & (Join-Path $successPrefix "bin\llam-managed-verify.exe") --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $successPrefix "bin\llam-managed-clang.cmd") --help
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-Content -LiteralPath (Join-Path $successPrefix "share\llam\VERSION") -Raw).Trim() -ne $packageVersion) {
             throw "archive-local Windows installer did not install VERSION metadata"
           }
@@ -450,12 +600,12 @@ jobs:
             echo "- Explicit-runtime object creation, diagnostics, resource limits and bounded drain."
             echo "- I/O deadline/cancellation options, partial-transfer helpers, linked group cancellation and task results."
             echo "- io_uring on Linux, kqueue on macOS and native Windows x86_64 IOCP support."
-            echo "- Public ABI 2.4 with ABI major 2 retained; first-party Apache-2.0 licensing and preserved third-party notices."
+            echo "- Public ABI major 2, first-party Apache-2.0 licensing and preserved third-party notices."
             echo "- BSD support ends in 3.0.0."
             echo
             echo "## Managed C requirements"
             echo
-            echo "The standard archives contain the runtime SDK. Build the LLVM 23.1.2 managed producer separately using the [managed C guide](https://github.com/${REPOSITORY}/blob/${TAG}/docs/guides/managed-c.md)."
+            echo "Linux, macOS and Windows x64 archives include the managed producer and verifier. The producer requires LLVM matching its version stamp. For platform setup and Intel LLVM build instructions, see the [managed C guide](https://github.com/${REPOSITORY}/blob/${TAG}/docs/guides/managed-c.md)."
             echo "Asynchronous execution requires compiler/image admission and a qualified native profile. Compatibility constructors retain boundary/safepoint preemption. See the [profile matrix](https://github.com/${REPOSITORY}/blob/${TAG}/docs/start/platforms.md) for platform limits."
             echo "The macOS archives are built and tested on macOS 26 (ARM64) and macOS 15 (Intel); validate a source build's deployment target for other macOS versions."
             echo

@@ -344,6 +344,47 @@ static void fixture_ssbs_tests(void) {
     puts("test_async_context_linux_arm64: synthetic four-way SSBS exact restore/redirect and unknown-state no-write passed");
 }
 
+static void fixture_sve_tests(void) {
+    enum { SVE_OFFSET = 528U, HEADER = 16U, PAYLOAD = 546U, LIVE = 576U };
+    ucontext_t inactive = {0};
+    inactive.uc_mcontext.pc = 0x1000U;
+    inactive.uc_mcontext.sp = 0x2000U;
+    fixture_record(&inactive, 0U, 0x46508001U, 528U);
+    fixture_record(&inactive, SVE_OFFSET, 0x53564501U, HEADER);
+    const uint16_t vl = 16U;
+    memcpy(inactive.uc_mcontext.__reserved + SVE_OFFSET + 8U, &vl, sizeof(vl));
+    fixture_record(&inactive, SVE_OFFSET + HEADER, 0x45535201U, 16U);
+    inactive.uc_mcontext.__reserved[SVE_OFFSET + HEADER + 8U] = 0xbcU;
+
+    ucontext_t live = inactive;
+    unsigned char *bytes = live.uc_mcontext.__reserved;
+    fixture_record(&live, SVE_OFFSET, 0x53564501U, LIVE);
+    for (size_t i = 0U; i < PAYLOAD; ++i) bytes[SVE_OFFSET + HEADER + i] = (unsigned char)(i ^ 0x8aU);
+    fixture_record(&live, SVE_OFFSET + LIVE, 0x45535201U, 16U);
+    bytes[SVE_OFFSET + LIVE + 8U] = 0xbcU;
+
+    llam_linux_arm64_async_machine_t saved, roundtrip;
+    FIXTURE_CHECK(llam_linux_arm64_async_read(&live, EDOM, &saved) == 0);
+    FIXTURE_CHECK(saved.sve_vl == vl && saved.sve_payload_size == PAYLOAD &&
+                  memcmp(saved.sve, bytes + SVE_OFFSET + HEADER, PAYLOAD) == 0);
+    ucontext_t fresh = inactive;
+    FIXTURE_CHECK(llam_linux_arm64_async_restore(&fresh, &saved) == 0);
+    FIXTURE_CHECK(memcmp(&fresh, &live, sizeof(fresh)) == 0);
+    FIXTURE_CHECK(llam_linux_arm64_async_read(&fresh, EDOM, &roundtrip) == 0);
+    FIXTURE_CHECK(roundtrip.sve_payload_size == PAYLOAD && memcmp(roundtrip.sve, saved.sve, PAYLOAD) == 0);
+
+    FIXTURE_CHECK(llam_linux_arm64_async_read(&inactive, EDOM, &saved) == 0);
+    FIXTURE_CHECK(saved.sve_payload_size == 0U && llam_linux_arm64_async_restore(&fresh, &saved) == 0);
+    FIXTURE_CHECK(llam_linux_arm64_async_read(&fresh, EDOM, &roundtrip) == 0);
+    FIXTURE_CHECK(roundtrip.sve_vl == vl && roundtrip.sve_payload_size == 0U);
+    FIXTURE_CHECK(fresh.uc_mcontext.__reserved[SVE_OFFSET + HEADER + 8U] == 0xbcU);
+
+    fresh = live;
+    fixture_record(&fresh, SVE_OFFSET, 0x53564501U, LIVE - 16U);
+    fixture_negative(&fresh);
+    puts("test_async_context_linux_arm64: exact inline SVE payload and live/inactive frame transitions passed");
+}
+
 static void fixture_parser_tests(void) {
     ucontext_t good = {0}, frame, expected;
     llam_linux_arm64_async_machine_t machine;
@@ -432,10 +473,6 @@ static void fixture_parser_tests(void) {
         fixture_record(&frame, 544U, 0x53564501U, 16U);
         memcpy(frame.uc_mcontext.__reserved + 552U, properties, sizeof(properties));
         fixture_negative(&frame); /* Duplicate SVE records are not a policy. */
-        frame = good;
-        fixture_record(&frame, 528U, 0x53564501U, 576U);
-        memcpy(frame.uc_mcontext.__reserved + 536U, properties, sizeof(properties));
-        fixture_negative(&frame); /* Live scalable registers are never dropped. */
     }
     frame = good; fixture_record(&frame, 528U, 0x45585401U, 32U); fixture_negative(&frame);
     frame = good; fixture_record(&frame, 528U, 0x54504902U, 16U); fixture_negative(&frame);
@@ -473,6 +510,7 @@ int main(void) {
     uint64_t expected = FIXTURE_ITERATIONS * (FIXTURE_ITERATIONS + 1U) / 2U;
 
     fixture_ssbs_tests();
+    fixture_sve_tests();
     fixture_parser_tests();
     FIXTURE_CHECK(f != NULL && page != 0U);
     mapping = mmap(NULL, stack_bytes + 2U * page, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);

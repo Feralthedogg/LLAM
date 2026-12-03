@@ -42,6 +42,7 @@
  */
 
 #include "runtime_internal.h"
+#include "llam/managed.h"
 #include "structured_internal.h"
 
 typedef struct llam_spawn_owner {
@@ -67,6 +68,45 @@ static void llam_spawn_attach_completion(llam_task_t *task, const llam_spawn_own
     pthread_mutex_lock(&g_llam_structured_lock);
     owner->completion->task_id = task->id;
     pthread_mutex_unlock(&g_llam_structured_lock);
+}
+
+static bool llam_spawn_peer_idle(llam_shard_t *shard) {
+    if (!llam_shard_accepts_new_work(shard)) return false;
+
+    llam_processor_owner_record_t owner;
+    pthread_mutex_lock(&shard->opaque_lock);
+    pthread_mutex_lock(&shard->lock);
+    llam_processor_t *processor = &shard->processor;
+    bool idle = !shard->opaque_redirect_active &&
+                processor->inject_q.depth == 0U && processor->hot_q.depth == 0U &&
+                llam_norm_queue_depth(shard) == 0U &&
+                llam_processor_owner_snapshot_pair_locked(processor, &owner) &&
+                llam_worker_load_active_g(owner.owner_m) == NULL;
+    pthread_mutex_unlock(&shard->lock);
+    pthread_mutex_unlock(&shard->opaque_lock);
+    return idle;
+}
+
+static unsigned llam_spawn_select_shard(llam_runtime_t *rt, const llam_managed_admission_t *admission) {
+    if (admission->execution_worker != NULL) return admission->execution_worker->compat_shard->id;
+
+    unsigned local = llam_pick_spawn_shard(rt);
+    if (admission->catalog == NULL) return local;
+    unsigned count = rt->portable_processor_count;
+    if (count == 0U) abort();
+    unsigned start = local % count;
+    if (admission->execution_class != LLAM_MANAGED_EXECUTION_PORTABLE ||
+        rt->deterministic || (admission->spawn_flags & LLAM_TASK_FLAG_PINNED) != 0U ||
+        g_llam_tls_task == NULL || g_llam_tls_task->owner_runtime != rt) return start;
+
+    /* A parent may enter native code before a private, shallow queue can be
+     * stolen. Publish the new portable G to an idle peer if one is available.
+     * This is only a placement hint; the destination still owns publication. */
+    for (unsigned offset = 1U; offset < count; ++offset) {
+        unsigned peer = (start + offset) % count;
+        if (llam_spawn_peer_idle(&rt->shards[peer])) return peer;
+    }
+    return start;
 }
 
 /**
@@ -244,12 +284,9 @@ static bool llam_public_stack_class_valid(uint32_t stack_class) {
 
 #if LLAM_PLATFORM_WINDOWS && LLAM_ARCH_X86_64 && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
 #if defined(LLAM_ENABLE_TEST_HOOKS)
-static _Atomic(llam_runtime_t *) g_windows_async_spawn_gate_runtime =
-    ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_spawn_gate_observed =
-    ATOMIC_VAR_INIT(NULL);
-static _Atomic(atomic_uint *) g_windows_async_spawn_gate_release =
-    ATOMIC_VAR_INIT(NULL);
+static _Atomic(llam_runtime_t *) g_windows_async_spawn_gate_runtime;
+static _Atomic(atomic_uint *) g_windows_async_spawn_gate_observed;
+static _Atomic(atomic_uint *) g_windows_async_spawn_gate_release;
 
 void llam_windows_async_test_host_spawn_gate(llam_runtime_t *runtime,
                                             atomic_uint *observed,
@@ -458,15 +495,7 @@ static llam_task_t *llam_spawn_on_runtime_owned(llam_runtime_t *rt,
         errno = saved_errno;
         return NULL;
     }
-    if (admission.execution_worker != NULL) {
-        shard_id = admission.execution_worker->compat_shard->id;
-    } else {
-        shard_id = llam_pick_spawn_shard(rt);
-        if (admission.catalog != NULL) {
-            if (rt->portable_processor_count == 0U) abort();
-            shard_id %= rt->portable_processor_count;
-        }
-    }
+    shard_id = llam_spawn_select_shard(rt, &admission);
     target = &rt->shards[shard_id];
     local_spawn = g_llam_tls_shard == target && g_llam_tls_task != NULL;
     if (local_spawn) {

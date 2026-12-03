@@ -4,10 +4,8 @@
  *
  * @details
  * Datagram APIs use the same user-facing model as the stream APIs: unmanaged
- * callers delegate to platform socket calls, while managed tasks park on
- * readiness before issuing recvfrom/sendto so a blocking UDP socket cannot pin
- * a scheduler worker. Backend-specific recvmsg/sendmsg submission can be added
- * later without changing this public contract.
+ * callers delegate to platform socket calls, while managed tasks use
+ * nonblocking operations and park when I/O must wait for readiness.
  *
  * @copyright Copyright 2026 Feralthedogg
  *
@@ -47,7 +45,7 @@ static size_t llam_datagram_owned_count_max(void) {
 #elif LLAM_RUNTIME_BACKEND_LINUX
     return (size_t)UINT_MAX;
 #elif LLAM_RUNTIME_BACKEND_WINDOWS
-    return (size_t)ULONG_MAX;
+    return (size_t)INT_MAX;
 #else
 #ifdef SSIZE_MAX
     return (size_t)SSIZE_MAX;
@@ -144,6 +142,114 @@ static ssize_t llam_platform_sendto_fd(llam_fd_t fd,
 #endif
 }
 
+static int llam_datagram_prepare_managed(int *flags) {
+    (void)flags;
+#if LLAM_RUNTIME_BACKEND_WINDOWS
+    return 0; /* Each attempt establishes mode at the close boundary. */
+#elif defined(MSG_DONTWAIT)
+    *flags |= MSG_DONTWAIT;
+    return 0;
+#else
+    errno = ENOTSUP;
+    return -1;
+#endif
+}
+
+#if LLAM_RUNTIME_BACKEND_WINDOWS
+static int llam_windows_datagram_begin(llam_fd_t fd) {
+    llam_fd_watch_lifecycle_lock();
+    /* Do not trust the optional stream cache for a recycled native SOCKET. */
+    int rc = llam_windows_ensure_socket_nonblocking(fd, false);
+    if (rc > 0) return 0;
+    int error = rc == 0 ? ENOTSOCK : errno;
+    llam_fd_watch_lifecycle_unlock();
+    errno = error;
+    return -1;
+}
+#endif
+
+static ssize_t llam_datagram_send_attempt(llam_fd_t fd,
+                                          const void *buf,
+                                          size_t count,
+                                          int flags,
+                                          const struct sockaddr *dst_addr,
+                                          socklen_t addrlen) {
+#if LLAM_RUNTIME_BACKEND_KQUEUE
+    llam_darwin_fd_mode_t mode;
+    if (llam_darwin_fd_begin(fd, true, &mode) <= 0) {
+        return -1;
+    }
+    ssize_t result = llam_platform_sendto_fd(fd, buf, count, flags, dst_addr, addrlen);
+    llam_darwin_fd_end(fd, &mode);
+    return result;
+#elif LLAM_RUNTIME_BACKEND_WINDOWS
+    if (llam_windows_datagram_begin(fd) != 0) return -1;
+    ssize_t result = llam_platform_sendto_fd(fd, buf, count, flags, dst_addr, addrlen);
+    llam_fd_watch_lifecycle_unlock();
+    return result;
+#else
+    return llam_platform_sendto_fd(fd, buf, count, flags, dst_addr, addrlen);
+#endif
+}
+
+static ssize_t llam_datagram_recv_nonblocking(llam_fd_t fd, void *buf, size_t count, int flags,
+                                              struct sockaddr *addr, socklen_t *addrlen) {
+#if LLAM_RUNTIME_BACKEND_WINDOWS
+    if (llam_windows_datagram_begin(fd) != 0) return -1;
+    ssize_t result = llam_platform_recvfrom_fd(fd, buf, count, flags, addr, addrlen);
+    llam_fd_watch_lifecycle_unlock();
+    return result;
+#else
+    return llam_platform_recvfrom_fd(fd, buf, count, flags, addr, addrlen);
+#endif
+}
+
+/* Keep the caller's address output intact across errors and retries. */
+static ssize_t llam_datagram_recv_attempt(llam_fd_t fd,
+                                          void *buf,
+                                          size_t count,
+                                          int flags,
+                                          struct sockaddr *src_addr,
+                                          socklen_t *addrlen) {
+    if (src_addr == NULL) {
+        return llam_datagram_recv_nonblocking(fd, buf, count, flags, NULL, NULL);
+    }
+    struct sockaddr_storage address = {0};
+    size_t capacity = (size_t)*addrlen;
+    socklen_t length = (socklen_t)(capacity < sizeof(address) ? capacity : sizeof(address));
+    ssize_t result = llam_datagram_recv_nonblocking(fd, buf, count, flags,
+                                                    (struct sockaddr *)&address, &length);
+    if (result >= 0) {
+        size_t copy = (size_t)length < capacity ? (size_t)length : capacity;
+        if (copy > sizeof(address)) {
+            copy = sizeof(address);
+        }
+        memcpy(src_addr, &address, copy);
+        *addrlen = length;
+    }
+    return result;
+}
+
+static int llam_datagram_wait(llam_fd_t fd, short events) {
+    llam_task_safepoint();
+    llam_task_t *task = g_llam_tls_task;
+    if (atomic_load_explicit(&task->owner_runtime->stop_requested, memory_order_acquire) ||
+        llam_task_cancel_token_is_cancelled(task)) {
+        errno = ECANCELED;
+        return -1;
+    }
+    uint64_t deadline = llam_task_request_deadline(task);
+    if (deadline != 0U && llam_deadline_passed(deadline)) {
+        errno = ETIMEDOUT;
+        return -1;
+    }
+    short revents = 0;
+    if (llam_poll_fd(fd, events, -1, &revents) < 0) return -1;
+    if ((revents & POLLNVAL) == 0) return 0;
+    errno = EBADF;
+    return -1;
+}
+
 ssize_t llam_recvfrom(llam_fd_t fd,
                       void *buf,
                       size_t count,
@@ -152,87 +258,34 @@ ssize_t llam_recvfrom(llam_fd_t fd,
                       socklen_t *addrlen) {
     LLAM_NATIVE_API_GUARD(-1);
 
-    if (llam_datagram_validate_addr_pair(src_addr, addrlen) != 0) {
+    if ((buf == NULL && count != 0U) ||
+        llam_datagram_validate_addr_pair(src_addr, addrlen) != 0) {
+        errno = EINVAL;
         return -1;
     }
+#if LLAM_RUNTIME_BACKEND_WINDOWS
+    if (count > (size_t)INT_MAX || (addrlen != NULL && (uintmax_t)*addrlen > INT_MAX)) {
+        errno = EINVAL;
+        return -1;
+    }
+#endif
     llam_task_safepoint();
     if (g_llam_tls_task == NULL || g_llam_tls_shard == NULL) {
         return llam_platform_recvfrom_fd(fd, buf, count, flags, src_addr, addrlen);
     }
-#if LLAM_PLATFORM_POSIX && defined(MSG_DONTWAIT)
-    {
-        const int managed_flags = flags | MSG_DONTWAIT;
-        const socklen_t address_capacity = addrlen != NULL ? *addrlen : 0U;
-
-        for (;;) {
-            struct sockaddr_storage attempt_addr;
-            socklen_t attempt_len = address_capacity;
-            ssize_t nread;
-
-            if ((size_t)attempt_len > sizeof(attempt_addr)) {
-                attempt_len = (socklen_t)sizeof(attempt_addr);
-            }
-            nread = llam_platform_recvfrom_fd(fd,
-                                              buf,
-                                              count,
-                                              managed_flags,
-                                              src_addr != NULL ? (struct sockaddr *)&attempt_addr : NULL,
-                                              src_addr != NULL ? &attempt_len : NULL);
-            if (nread >= 0) {
-                if (src_addr != NULL) {
-                    size_t copy_len = (size_t)attempt_len;
-
-                    if (copy_len > (size_t)address_capacity) {
-                        copy_len = (size_t)address_capacity;
-                    }
-                    if (copy_len > sizeof(attempt_addr)) {
-                        copy_len = sizeof(attempt_addr);
-                    }
-                    if (copy_len != 0U) {
-                        memcpy(src_addr, &attempt_addr, copy_len);
-                    }
-                    *addrlen = attempt_len;
-                }
-                return nread;
-            }
-            if (errno == EINTR) {
-                continue;
-            }
-            if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                if (addrlen != NULL) {
-                    *addrlen = address_capacity;
-                }
-                return -1;
-            }
-            if (llam_poll_fd(fd, POLLIN, -1, NULL) < 0) {
-                if (addrlen != NULL) {
-                    *addrlen = address_capacity;
-                }
-                return -1;
-            }
-        }
+    if (llam_datagram_prepare_managed(&flags) != 0) {
+        return -1;
     }
-#elif LLAM_PLATFORM_POSIX
-    /* A readiness snapshot alone cannot make a later blocking recvfrom safe. */
-    errno = ENOTSUP;
-    return -1;
-#else
     for (;;) {
-        ssize_t nread;
-        short revents = 0;
+        ssize_t nread = llam_datagram_recv_attempt(fd, buf, count, flags, src_addr, addrlen);
 
-        if (llam_poll_fd(fd, POLLIN, -1, &revents) < 0) {
-            return -1;
-        }
-        nread = llam_platform_recvfrom_fd(fd, buf, count, flags, src_addr, addrlen);
-        if (nread >= 0) {
+        if (nread >= 0 || (errno != EINTR && errno != EAGAIN && errno != EWOULDBLOCK)) {
             return nread;
         }
-        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        if (errno != EINTR && llam_datagram_wait(fd, POLLIN) < 0) {
             return -1;
         }
     }
-#endif
 }
 
 ssize_t llam_sendto(llam_fd_t fd,
@@ -243,59 +296,38 @@ ssize_t llam_sendto(llam_fd_t fd,
                     socklen_t addrlen) {
     LLAM_NATIVE_API_GUARD(-1);
 
+    if ((buf == NULL && count != 0U) || (dst_addr == NULL && addrlen != 0U)) {
+        errno = EINVAL;
+        return -1;
+    }
+#if LLAM_RUNTIME_BACKEND_WINDOWS
+    if (count > (size_t)INT_MAX || (uintmax_t)addrlen > INT_MAX) {
+        errno = EINVAL;
+        return -1;
+    }
+#endif
     llam_task_safepoint();
     if (g_llam_tls_task == NULL || g_llam_tls_shard == NULL) {
         return llam_platform_sendto_fd(fd, buf, count, flags, dst_addr, addrlen);
     }
-#if LLAM_PLATFORM_POSIX && defined(MSG_DONTWAIT)
-    {
-        const int managed_flags = flags | MSG_DONTWAIT;
-
-        for (;;) {
-            ssize_t nwritten = llam_platform_sendto_fd(fd,
-                                                       buf,
-                                                       count,
-                                                       managed_flags,
-                                                       dst_addr,
-                                                       addrlen);
-
-            if (nwritten >= 0) {
-                llam_maybe_handoff_after_socket_write(fd, (size_t)nwritten, true);
-                return nwritten;
-            }
-            if (errno == EINTR) {
-                continue;
-            }
-            if (errno != EAGAIN && errno != EWOULDBLOCK) {
-                return -1;
-            }
-            if (llam_poll_fd(fd, POLLOUT, -1, NULL) < 0) {
-                return -1;
-            }
-        }
+    if (llam_datagram_prepare_managed(&flags) != 0) {
+        return -1;
     }
-#elif LLAM_PLATFORM_POSIX
-    /* A readiness snapshot alone cannot make a later blocking sendto safe. */
-    errno = ENOTSUP;
-    return -1;
-#else
     for (;;) {
-        ssize_t nwritten;
-        short revents = 0;
+        ssize_t nwritten = llam_datagram_send_attempt(fd, buf, count, flags, dst_addr, addrlen);
 
-        if (llam_poll_fd(fd, POLLOUT, -1, &revents) < 0) {
-            return -1;
-        }
-        nwritten = llam_platform_sendto_fd(fd, buf, count, flags, dst_addr, addrlen);
         if (nwritten >= 0) {
             llam_maybe_handoff_after_socket_write(fd, (size_t)nwritten, true);
             return nwritten;
         }
-        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+        if (errno == EINTR) {
+            continue;
+        }
+        if ((errno != EAGAIN && errno != EWOULDBLOCK) ||
+            llam_datagram_wait(fd, POLLOUT) < 0) {
             return -1;
         }
     }
-#endif
 }
 
 ssize_t llam_recvfrom_owned(llam_fd_t fd,

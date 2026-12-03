@@ -20,7 +20,7 @@ See LICENSE.
 This guide covers the optional legacy LLVM pass for inserting cooperative
 safepoints and recording manually annotated asynchronous-safe code ranges.
 Use it with an explicit compatibility runtime. The ordinary runtime constructors
-require asynchronous preemption and use the LLVM 23.1.2 [managed C toolchain](managed-c.md),
+require asynchronous preemption and use the [managed C toolchain](managed-c.md),
 whose compiler and final-image admission are separate from this legacy pass.
 Rust, Python, JVM, .NET, and Go language-binding wrappers are not included.
 
@@ -182,8 +182,9 @@ caller may pass the collected ranges to the separate public expert opt-in
 while both module references overlap, then release the collector result.
 The public opt-in still requires explicit caller certification and process
 fail-fast acknowledgement. This collector is not a public ABI, a semantic
-safety verifier, or an automatic activator. The normal LLAM tooling still does
-not emit Windows certificates; the Linux ELF pass does not emit `.llampm`.
+safety verifier, or an automatic activator. This legacy Linux ELF pass emits
+no Windows metadata. The [managed C SDK](managed-c.md) independently
+produces LLPM v2 metadata and admits verified PE images.
 
 An isolated LLVM 23.1.2 X86 patch (`tools/preempt/patches/README.md` in the checkout)
 now prototypes a narrow WinGNU scalar-leaf certificate emitter. Its explicit

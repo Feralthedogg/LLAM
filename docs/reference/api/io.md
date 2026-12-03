@@ -64,6 +64,22 @@ zero-byte write is `EIO`.
 | `llam_getaddrinfo_result` | DNS through the runtime blocking path. |
 | `llam_freeaddrinfo_result` | Release DNS results returned by `llam_getaddrinfo_result`. |
 
+## Filesystem and processes
+
+These operations park LLAM tasks while the blocking pool runs the native call.
+
+| API | Purpose |
+| --- | --- |
+| `llam_fsync_async` / `llam_sync_dir_async` | Flush a file or directory. |
+| `llam_rename_async` / `llam_unlink_async` | Rename or remove a file. |
+| `llam_mkdir_async` | Create a directory. |
+| `llam_readdir_async` | Return NUL-terminated entry names and the required buffer size. |
+| `llam_ftruncate_async` | Set a file's length. |
+| `llam_flock_async` | Apply or release an advisory whole-file lock. |
+| `llam_process_status_async` | Start a child and wait for its terminal status. |
+| `llam_process_output_async` | Start a child and capture stdout and stderr into bounded caller buffers. |
+| `LLAM_PROCESS_CAPTURE_CURRENT_SIZE` / `LLAM_PROCESS_RESULT_CURRENT_SIZE` | Current sizes for the capture and result structs used in the caller-size arguments. |
+
 ## Owned I/O buffers
 
 | API | Purpose |

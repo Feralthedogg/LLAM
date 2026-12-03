@@ -17,6 +17,9 @@
 
 #include "runtime_internal.h"
 #include "managed_scheduler.h"
+#if LLAM_ASYNC_CONTEXT_SIGNAL
+#include "async_context_shared.h"
+#endif
 #if defined(LLAM_ENABLE_TEST_HOOKS)
 #include "runtime_test_watchdog.h"
 #endif
@@ -329,6 +332,9 @@ void llam_managed_foreign_reacquire(llam_managed_foreign_token_t *token) {
     /* No ordinary runnable queue publication occurred during native work. */
     token->task->last_runnable_ns = 0U;
     (void)llam_scheduler_set_task_running(shard, token->task);
+#if LLAM_ASYNC_CONTEXT_SIGNAL
+    llam_async_shared_rebind_scheduler_run(token->worker);
+#endif
     if (atomic_fetch_sub_explicit(&runtime->managed_foreign_returns_pending, 1U,
                                   memory_order_release) == 0U) abort();
     token->task = NULL;

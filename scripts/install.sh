@@ -17,7 +17,7 @@
 set -eu
 
 prefix="/usr/local"
-version="${LLAM_INSTALL_VERSION:-3.0.0}"
+version="${LLAM_INSTALL_VERSION:-3.0.1}"
 target=""
 base_url=""
 dry_run=0
@@ -761,6 +761,7 @@ run_archive_install_from() {
     copy_dir "$install_src_dir/include" "$prefix/include"
     copy_dir "$install_src_dir/lib" "$prefix/lib"
     copy_dir "$install_src_dir/bin" "$prefix/bin"
+    copy_dir "$install_src_dir/libexec" "$prefix/libexec"
     copy_dir "$install_src_dir/share" "$prefix/share"
     copy_dir "$install_src_dir/docs" "$prefix/share/llam/docs"
     copy_dir "$install_src_dir/examples" "$prefix/share/llam/examples"

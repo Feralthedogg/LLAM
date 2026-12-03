@@ -122,8 +122,10 @@ LLAM_API ssize_t llam_read(llam_fd_t fd, void *buf, size_t count);
  * descriptor from another task is not that completion boundary: retain the
  * loan until the operation returns, or its owning task is fully drained.
  * Bounded read/write/connect need a managed task. POSIX bounded byte I/O accepts
- * sockets and nonblocking pipes/devices, rejecting regular/block files with
- * ENOTSUP rather than promising to interrupt a blocking filesystem call.
+ * sockets, nonblocking pipes/devices and regular files. Regular-file transfers
+ * use a private buffer (up to 64 KiB per call) and duplicate the descriptor.
+ * A running filesystem call can finish and affect the file or shared offset
+ * after a timeout/cancellation return. Block devices still report ENOTSUP.
  * Windows HANDLE variants require native overlapped support when bounded.
  * Poll supports host threads as well. Its timeout result is 0, like poll_fd.
  * Existing read_when_ready and its relative millisecond timeout are unchanged.
@@ -676,6 +678,79 @@ LLAM_API int llam_open_async(const char *path, int flags, uint32_t mode, llam_ha
  */
 LLAM_API int llam_stat_path_ex(const char *path, llam_file_stat_t *out, size_t out_size);
 
+/**
+ * @brief Filesystem operations routed through the blocking pool in a task.
+ *
+ * @details A started operation may take effect even when cancellation is
+ * reported. Windows uses its native file handles and directory permissions.
+ * Directory synchronization depends on filesystem support.
+ * @return 0 on success, or -1 with @c errno set.
+ */
+LLAM_API int llam_fsync_async(llam_handle_t handle);
+LLAM_API int llam_sync_dir_async(const char *path);
+LLAM_API int llam_rename_async(const char *source, const char *destination);
+LLAM_API int llam_unlink_async(const char *path);
+LLAM_API int llam_mkdir_async(const char *path, uint32_t mode);
+LLAM_API int llam_ftruncate_async(llam_handle_t handle, uint64_t length);
+
+#define LLAM_FLOCK_SHARED UINT32_C(1)
+#define LLAM_FLOCK_EXCLUSIVE UINT32_C(2)
+#define LLAM_FLOCK_UNLOCK UINT32_C(8)
+#define LLAM_FLOCK_NONBLOCK UINT32_C(4)
+
+/** @brief Whole-file lock through the blocking pool, with platform locking semantics. */
+LLAM_API int llam_flock_async(llam_handle_t handle, uint32_t flags);
+
+/**
+ * @brief Write packed NUL-terminated directory names, omitting dot entries.
+ * @details @p required must be non-NULL. On success or ERANGE it receives the
+ * total bytes needed, including terminators. On ERANGE a prefix of complete
+ * names may have been written. A zero-capacity query may pass NULL for names.
+ */
+LLAM_API int llam_readdir_async(const char *path, char *names, size_t capacity, size_t *required);
+
+#define LLAM_PROCESS_EXITED UINT32_C(1)
+#define LLAM_PROCESS_SIGNALED UINT32_C(2)
+#define LLAM_PROCESS_STDOUT_TRUNCATED UINT32_C(1)
+#define LLAM_PROCESS_STDERR_TRUNCATED UINT32_C(2)
+
+typedef struct llam_process_result {
+    uint32_t kind;
+    int32_t code;
+    uint64_t stdout_size;
+    uint64_t stderr_size;
+    uint32_t flags;
+    uint32_t reserved0;
+} llam_process_result_t;
+
+typedef struct llam_process_capture {
+    void *stdout_data;
+    uint64_t stdout_capacity;
+    void *stderr_data;
+    uint64_t stderr_capacity;
+} llam_process_capture_t;
+
+#define LLAM_PROCESS_CAPTURE_CURRENT_SIZE sizeof(llam_process_capture_t)
+#define LLAM_PROCESS_RESULT_CURRENT_SIZE sizeof(llam_process_result_t)
+
+/**
+ * @brief Run a child at the specified path and wait for its terminal status.
+ * @details @p argv is NULL-terminated. A managed task parks while the blocking
+ * worker owns the child. In-flight cancellation waits for the child to be reaped.
+ * On Windows arguments use the C runtime's command-line quoting rules.
+ * @return 0 on a completed wait, or -1 with @c errno set.
+ */
+LLAM_API int llam_process_status_async(const char *path, char *const argv[],
+                                       llam_process_result_t *out, size_t out_size);
+
+/**
+ * @brief Run a child and capture stdout and stderr concurrently into caller buffers.
+ * @details Child output beyond either capacity is drained and marked truncated.
+ * Counts are bytes actually stored. NULL capture leaves the streams inherited.
+ */
+LLAM_API int llam_process_output_async(const char *path, char *const argv[],
+                                       const llam_process_capture_t *capture, size_t capture_size,
+                                       llam_process_result_t *out, size_t out_size);
 
 #endif /* LLAM_IO_DECLS_INCLUDED */
 #endif /* LLAM_RUNTIME_H */

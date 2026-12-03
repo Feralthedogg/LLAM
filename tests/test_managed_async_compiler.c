@@ -276,6 +276,7 @@ int main(int argc, char **argv) {
     llam_task_t *tasks[3] = {0};
     llam_task_fn cpu, first_cpu, observer;
     bool affine = argc == 3 && strcmp(argv[2], "--affine") == 0;
+    bool migration = argc == 3 && strcmp(argv[2], "--migration") == 0;
     bool default_runtime = argc == 3 && strcmp(argv[2], "--default") == 0;
     bool default_global_prefix = argc == 3 && strcmp(argv[2], "--default-global-prefix") == 0;
     bool default_global = default_global_prefix ||
@@ -290,7 +291,19 @@ int main(int argc, char **argv) {
     void *module = NULL;
     int result = 1;
 
-    if (argc != 2 && !affine && !default_runtime && !default_global) return 2;
+#if LLAM_SANITIZER_FIBERS
+    /* Each memory access now crosses a compiler-rt guard. Keep the exact
+     * result check and make task completion depend on the no-yield observer. */
+    for (unsigned i = 0U; i < 2U; ++i) {
+        work[i].iterations = 250000U;
+        work[i].await_observer = 1U;
+    }
+#endif
+
+    if (argc != 2 && !affine && !default_runtime && !default_global && !migration) return 2;
+#if !LLAM_ASYNC_CONTEXT_MIGRATION
+    if (migration) return 77;
+#endif
     module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
     if (module == NULL) fprintf(stderr, "compiler fixture load: %s\n", dlerror());
     CHECK(module != NULL);
@@ -299,7 +312,8 @@ int main(int argc, char **argv) {
     CHECK(task_symbol(module, "managed_image_cpu_observer", &observer));
     CHECK(llam_runtime_opts_init(&runtime_opts, sizeof(runtime_opts)) == 0);
     CHECK(llam_preempt_opts_init(&preempt_opts, sizeof(preempt_opts)) == 0);
-    runtime_opts.deterministic = 1U;
+    runtime_opts.deterministic = migration ? 0U : 1U;
+    if (migration) runtime_opts.worker_count = 2U;
     if (default_global) {
         if (default_global_prefix) {
             runtime_opts.worker_count = UINT32_MAX;
@@ -311,7 +325,7 @@ int main(int argc, char **argv) {
         CHECK(llam_runtime_create(&runtime_opts, sizeof(runtime_opts), &runtime) == 0);
     } else {
         runtime_opts.profile = LLAM_RUNTIME_PROFILE_DEBUG_SAFE;
-        runtime_opts.preempt_mode = LLAM_PREEMPT_AUTO;
+        runtime_opts.preempt_mode = migration ? LLAM_PREEMPT_STRICT : LLAM_PREEMPT_AUTO;
         runtime_opts.preempt_quantum_ns = UINT64_C(1000000);
         preempt_opts.policy = LLAM_PREEMPT_POLICY_ASYNC_REQUIRED;
         preempt_opts.native_affine_capacity = 1U;
@@ -321,6 +335,12 @@ int main(int argc, char **argv) {
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0);
     CHECK(info.registered_modules != 0U && info.registered_entries >= 3U &&
           info.conservative_task_charge_bytes != 0U && info.maximum_charged_tasks != 0U);
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+    if (migration) {
+        CHECK(runtime->portable_processor_count >= 2U);
+        llam_async_shared_test_require_peer_restore(runtime);
+    }
+#endif
     /* Automatic discovery owns the image independently before host unload. */
     CHECK(dlclose(module) == 0);
     module = NULL;
@@ -350,7 +370,8 @@ int main(int argc, char **argv) {
             stats.requests, stats.captures, stats.restores, stats.witnesses);
     }
     CHECK(observation.both_started == 1U && observation.both_unfinished == 1U);
-    if (!affine) CHECK(overlapping_native_captures(runtime));
+    if (migration) CHECK(stats.cross_worker_restores != 0U);
+    else if (!affine) CHECK(overlapping_native_captures(runtime));
     else {
         llam_async_shared_stats_t affine_stats;
         CHECK(runtime->managed_worker_count == 1U &&
@@ -369,7 +390,7 @@ int main(int argc, char **argv) {
         tasks[i] = NULL;
     }
     CHECK(llam_async_shared_stats(runtime, &stats));
-    CHECK(stats.captures >= 2U && stats.captures == stats.restores &&
+    CHECK(stats.captures >= (migration ? 1U : 2U) && stats.captures == stats.restores &&
           stats.restores == stats.witnesses && stats.execution_debt == 0U &&
           stats.binding_ops == 0U && stats.retire_depth == 0U && stats.finalizer_depth == 0U &&
           stats.charged_bytes == 0U &&
@@ -379,7 +400,9 @@ int main(int argc, char **argv) {
           info.requested_policy == LLAM_PREEMPT_POLICY_ASYNC_REQUIRED &&
           info.effective_policy == LLAM_PREEMPT_POLICY_ASYNC_REQUIRED &&
           info.reason == LLAM_PREEMPT_REASON_NONE && info.capsule_charge_bytes == 0U);
-    puts(affine
+    puts(migration
+        ? "managed compiler async: peer restoration, exact results and complete native drain passed"
+        : affine
         ? "managed compiler async affine: automatic admission, native TLS, borrowed P, peer progress and post-join drain passed"
         : "managed compiler async: automatic image admission, ordinary C calls/arrays/atomics, overlapping same-M captures, exact results and complete native drain passed");
     result = 0;

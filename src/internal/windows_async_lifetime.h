@@ -53,6 +53,7 @@ typedef struct llam_windows_async_bank {
     uint64_t capture_task_run;
     uint64_t capture_worker_run;
     uint64_t capture_scheduler_rsp;
+    uint64_t receiver_previous_run;
     uint64_t restore_task_run;
     uint64_t restore_worker_run;
     uint64_t restore_scheduler_rsp;
@@ -61,6 +62,8 @@ typedef struct llam_windows_async_bank {
     DWORD captured_last_error;
     atomic_uint arrival_complete;
     unsigned external_ops;
+    bool migrated;
+    bool peer_context;
 } llam_windows_async_bank_t;
 
 typedef struct llam_windows_async_capsule {
@@ -111,6 +114,7 @@ typedef struct llam_windows_async_stats {
     uint64_t captures;
     uint64_t unsafe_pc_refusals;
     uint64_t restores;
+    uint64_t peer_restores;
     uint64_t direct_witnesses;
     uint64_t binding_ops;
     uint64_t captured_bank_active;
@@ -166,6 +170,10 @@ llam_windows_async_lifetime_try_capture_primary(llam_runtime_t *runtime,
 bool llam_windows_async_lifetime_try_restore(llam_windows_async_operation_t *op);
 bool llam_windows_async_lifetime_try_observe_running(
     llam_windows_async_operation_t *op);
+#if defined(LLAM_WINDOWS_PEER_TEST_EXPORTS)
+LLAM_API void llam_windows_async_test_require_peer_restore(llam_runtime_t *runtime);
+LLAM_API bool llam_windows_async_test_peer_restore_drained(const llam_runtime_t *runtime);
+#endif
 bool llam_windows_async_lifetime_stats(const llam_runtime_t *runtime,
                                       llam_windows_async_stats_t *out);
 int llam_windows_async_lifetime_run_begin(llam_runtime_t *runtime);

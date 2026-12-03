@@ -39,7 +39,7 @@ qualifies that language's own task code for asynchronous preemption.
 
 ## Current guarantees
 
-These are delivered foundations in 3.0.0, within their documented platform and
+These are delivered foundations in 3.0.1, within their documented platform and
 calling-context limits:
 
 | Foundation | Current contract |
@@ -57,26 +57,25 @@ The [ABI contract](../reference/abi/index.md),
 Cancellation and drain timeouts preserve the documented ownership of outstanding
 work and its memory. Requested preemption quanta are not hard scheduling deadlines.
 
-Standard release archives contain the runtime SDK. The LLVM 23.1.2 managed producer
-is built separately; the [managed C guide](../guides/managed-c.md) describes its
-requirements. Runtime/backend support and native asynchronous qualification are
-separate matrices. In particular, ordinary MSVC and Intel macOS builds do not
-establish a qualified asynchronous profile.
+The five release SDKs include the runtime, managed producer, and native image
+and object verifier. The [managed C guide](../guides/managed-c.md) describes
+matching LLVM tools and the [platform matrix](../start/platforms.md) records
+native qualification, including Intel macOS and MSVC.
 
 ## Milestones
 
-Runtime stabilization continues across every stage. The development tree provides
+Runtime stabilization continues across every stage. The 3.0.1 SDK provides
 owned typed outcomes and cancellation-safe scope drain in ABI 2.5, followed by
 borrowed group drain, short no-preemption regions and shared local executors in
-ABI 2.6. These additions are not in the published 3.0.0 archives (ABI 2.4).
+ABI 2.6.
 The next compiler milestone is a common IR input path, then one additional
 ahead-of-time language frontend. Runtime primitives do not qualify that frontend's
 calling convention, transitive effects, unwinding or borrow rules.
 
 | Stage | Status | Deliverable | Dependency |
 | --- | --- | --- | --- |
-| 0. Owned task composition | Implemented in development ABI 2.5; not in stable 3.0.0 | Typed owned results, independent futures and cancellation-safe scope drain; [API contract](../reference/api/scopes.md). | Existing lifetime/ownership and native retirement contracts |
-| 0a. Borrowed/local execution | Implemented in development ABI 2.6; not in stable 3.0.0 | Uncancelled borrowed group drain, short no-preemption regions, a shared LLAM-owned local thread and I/O loan retirement tests; [execution controls](../reference/api/executors.md). | Group retirement, native binding and backend completion contracts |
+| 0. Owned task composition | Shipped in 3.0.1, introduced in ABI 2.5 | Typed owned results, independent futures and cancellation-safe scope drain; [API contract](../reference/api/scopes.md). | Existing lifetime/ownership and native retirement contracts |
+| 0a. Borrowed/local execution | Shipped in 3.0.1, introduced in ABI 2.6 | Uncancelled borrowed group drain, short no-preemption regions, a shared LLAM-owned local thread and I/O loan retirement tests; [execution controls](../reference/api/executors.md). | Group retirement, native binding and backend completion contracts |
 | 1. LLVM frontend integration | Next compiler milestone | A common IR input path and a qualified additional language frontend using the LLAM compiler/runtime contract. | 3.0.0 managed C baseline and native qualification |
 | 2. Host integration | Planned | Nonblocking submission and completion delivery for an external host loop. | Current runtime contracts; can progress alongside stage 1 |
 | 3. Backend operation contracts | Planned | Shared operation and memory-lifetime conformance across native backends and host adapters. | Current backend contracts; develop alongside stage 2 |
@@ -95,8 +94,8 @@ compatible option prefixes, and the existing handle and lifetime rules.
 - Broaden concurrent multi-runtime verification, including shared signal/fault-hook
   lifetimes and proof that stopping one runtime leaves its peers operational.
 - Verify the matching producer, admitted image, runtime, and relocated installed SDK
-  on each claimed managed profile. Native Windows LLVM installation, MSVC asynchronous
-  execution, and Intel macOS asynchronous qualification remain separate work items.
+  on each managed profile, including the MSVC asynchronous backend and
+  Intel-hosted LLVM producer distribution.
 - Keep requested/effective policy and refusal reasons observable. Unknown native state
   must be refused before capture; compatibility execution remains an explicit choice.
 
@@ -116,7 +115,7 @@ The current implementation provides three useful boundaries:
 
 | Component | Current role | Extension needed |
 | --- | --- | --- |
-| `managed_driver.py` | Compiles `.c` inputs, accepts object/library inputs for linking, and requires final-image verification with LLVM 23.1.2. | Add a versioned `.ll` / `.bc` input contract and a reusable pipeline entry. These input modes are planned, not available in 3.0.0. |
+| `managed_driver.py` | Compiles C, prechecks managed objects, and verifies the linked image. Full LTO also accepts standalone LLVM bitcode. | Add a reusable pipeline entry and versioned IR contract for other language frontends. |
 | `llam_managed_pass.cpp` and `managed_llvm_contract.h` | Analyze effects, check C-oriented call contracts, classify execution, and generate native/runtime boundaries. | Validate each frontend's calling conventions, ABI attributes, TLS, indirect calls, exception/unwind behavior, and memory-management requirements. |
 | `llam_managed_machine.cpp` and the final-image verifier | Check the supported machine profile, emit instruction/frame/call records, and verify the linked LLPM2 image. | Reuse this machinery when its target and execution assumptions hold, with regression coverage for the new frontend's code generation. |
 

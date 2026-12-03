@@ -123,11 +123,11 @@ void llam_windows_socket_nonblocking_forget(llam_runtime_t *rt, llam_fd_t fd) {
  * @return 1 when nonblocking mode is active, 0 when @p fd is not a socket, or
  *         -1 for a hard socket error with errno set.
  */
-static int llam_windows_ensure_socket_nonblocking(llam_fd_t fd) {
+int llam_windows_ensure_socket_nonblocking(llam_fd_t fd, bool allow_cache) {
     llam_runtime_t *rt = llam_windows_nonblock_cache_runtime();
     uintptr_t key = (uintptr_t)fd + 1U;
     uintptr_t slot = ((uintptr_t)fd ^ ((uintptr_t)fd >> 7U)) & (LLAM_WINDOWS_NONBLOCK_CACHE_CAP - 1U);
-    bool cache_enabled = (rt != NULL) && llam_windows_nonblock_cache_enabled();
+    bool cache_enabled = allow_cache && rt != NULL && llam_windows_nonblock_cache_enabled();
     u_long nonblocking = 1UL;
 
     if (cache_enabled && llam_windows_socket_nonblocking_cached(fd)) {
@@ -400,6 +400,23 @@ int llam_platform_poll_now(llam_fd_t fd, short events, short *revents) {
     return rc;
 }
 
+#if defined(MSG_DONTWAIT)
+static ssize_t llam_direct_socket_send(llam_fd_t fd, const void *buf, size_t count) {
+#if LLAM_RUNTIME_BACKEND_KQUEUE
+    /* Darwin can wait for send-buffer space despite MSG_DONTWAIT. */
+    llam_darwin_fd_mode_t mode;
+    if (llam_darwin_fd_begin(fd, true, &mode) <= 0) {
+        return -1;
+    }
+    ssize_t result = llam_platform_send_fd(fd, buf, count, MSG_DONTWAIT);
+    llam_darwin_fd_end(fd, &mode);
+    return result;
+#else
+    return llam_platform_send_fd(fd, buf, count, MSG_DONTWAIT);
+#endif
+}
+#endif
+
 /**
  * @brief Try a read/write/recv operation as an immediate non-blocking syscall.
  *
@@ -409,8 +426,8 @@ int llam_platform_poll_now(llam_fd_t fd, short events, short *revents) {
  *    path;
  *  - negative means a hard syscall/setup error with @c errno preserved.
  *
- * Socket descriptors use @c MSG_DONTWAIT when available to avoid changing file
- * status flags. Non-socket descriptors are deliberately declined: changing a
+ * POSIX sockets use @c MSG_DONTWAIT when available; Darwin writes additionally
+ * require nonblocking socket mode. Non-socket descriptors are declined: changing a
  * shared open-file-description's @c O_NONBLOCK bit cannot make a scheduler
  * thread syscall race-free when another owner can change that bit concurrently.
  *
@@ -457,7 +474,7 @@ int llam_try_direct_rw(llam_fd_t fd,
         return 1;
     }
     {
-        int nonblock_rc = llam_windows_ensure_socket_nonblocking(fd);
+        int nonblock_rc = llam_windows_ensure_socket_nonblocking(fd, true);
 
         if (nonblock_rc < 0) {
             return -1;
@@ -489,7 +506,7 @@ int llam_try_direct_rw(llam_fd_t fd,
 #if defined(MSG_DONTWAIT)
     for (;;) {
         if (write_op) {
-            rc = llam_platform_send_fd(fd, buf, count, MSG_DONTWAIT);
+            rc = llam_direct_socket_send(fd, buf, count);
         } else {
             rc = llam_platform_recv_fd(fd, buf, count, recv_flags | MSG_DONTWAIT);
         }
@@ -523,6 +540,22 @@ int llam_try_direct_rw(llam_fd_t fd,
 #endif
     return 0;
 }
+
+#if LLAM_PLATFORM_POSIX && defined(MSG_DONTWAIT)
+static ssize_t llam_direct_socket_sendmsg(llam_fd_t fd, const struct msghdr *msg) {
+#if LLAM_RUNTIME_BACKEND_KQUEUE
+    llam_darwin_fd_mode_t mode;
+    if (llam_darwin_fd_begin(fd, true, &mode) <= 0) {
+        return -1;
+    }
+    ssize_t result = sendmsg(fd, msg, MSG_DONTWAIT);
+    llam_darwin_fd_end(fd, &mode);
+    return result;
+#else
+    return sendmsg(fd, msg, MSG_DONTWAIT);
+#endif
+}
+#endif
 
 /**
  * @brief Try a small scatter/gather write as one immediate non-blocking syscall.
@@ -562,7 +595,7 @@ int llam_try_direct_writev(llam_fd_t fd,
         msg.msg_iov = native_iov;
         msg.msg_iovlen = (size_t)iovcnt;
         for (;;) {
-            rc = sendmsg(fd, &msg, MSG_DONTWAIT);
+            rc = llam_direct_socket_sendmsg(fd, &msg);
             if (rc >= 0) {
                 if (result_out != NULL) {
                     *result_out = rc;
@@ -637,7 +670,7 @@ int llam_try_direct_accept(llam_fd_t fd, struct sockaddr *addr, socklen_t *addrl
         *result_out = LLAM_INVALID_FD;
     }
 
-    nonblock_rc = llam_windows_ensure_socket_nonblocking(fd);
+    nonblock_rc = llam_windows_ensure_socket_nonblocking(fd, true);
     if (nonblock_rc < 0) {
         return -1;
     }

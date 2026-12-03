@@ -32,7 +32,7 @@ ROOT = Path(__file__).resolve().parent.parent
 def run(command: list[str], *, env: dict[str, str], success: bool = True) -> subprocess.CompletedProcess[str]:
     result = subprocess.run(command, env=env, text=True, capture_output=True, timeout=60)
     if success and result.returncode:
-        raise AssertionError(f"{command!r}\n{result.stdout}\n{result.stderr}")
+        raise AssertionError(f"{command!r} exited {result.returncode}\n{result.stdout}\n{result.stderr}")
     if not success and result.returncode == 0:
         raise AssertionError(f"unexpected acceptance: {command!r}")
     return result
@@ -174,6 +174,56 @@ def test_scoped_tasks(sdk: InstalledSdk, work: Path, args: argparse.Namespace,
     print(run([str(image)], env=env).stdout.strip())
 
 
+def test_cross_image(sdk: InstalledSdk, work: Path, args: argparse.Namespace,
+                     env: dict[str, str], native_flags: list[str]) -> None:
+    state = 'struct State { unsigned started, release, value; };\n'
+    provider, caller, host = (work / name for name in ("provider.c", "caller.c", "image-host.c"))
+    provider.write_text('#include "llam/managed.h"\n' + state +
+        'LLAM_MANAGED_EXPORT void sdk_export(struct State *s) {\n'
+        '    __atomic_store_n(&s->started, 1, __ATOMIC_RELEASE);\n'
+        '    while (!__atomic_load_n(&s->release, __ATOMIC_ACQUIRE)) {}\n'
+        '    s->value = 42;\n}\n')
+    host.write_text('#include "llam/managed.h"\n#include <errno.h>\n' + state +
+        'void sdk_entry(void *); void sdk_release(void *);\n'
+        'int main(int argc, char **argv) { (void)argv;\n'
+        '    struct State s = {0}; llam_runtime_opts_t opts; llam_runtime_t *rt = 0;\n'
+        '    if (llam_runtime_opts_init(&opts, sizeof(opts))) return 1;\n'
+        '    opts.deterministic = 1; opts.preempt_mode = LLAM_PREEMPT_STRICT;\n'
+        '    if (llam_runtime_create(&opts, sizeof(opts), &rt)) return 2;\n'
+        '    if (argc > 1) { int rc = llam_runtime_run_handle(rt);\n'
+        '        return rc == -1 && errno == EXDEV ? 0 : 3; }\n'
+        '    llam_task_t *task = llam_runtime_spawn_ex(rt, sdk_entry, &s, 0, 0);\n'
+        '    llam_task_t *peer = llam_runtime_spawn_ex(rt, sdk_release, &s, 0, 0);\n'
+        '    if (!task || !peer || llam_runtime_run_handle(rt)) return 4;\n'
+        '    if (llam_join(task) || llam_join(peer)) return 5;\n'
+        '    llam_runtime_stats_t stats;\n'
+        '    if (llam_runtime_collect_stats_ex_handle(rt, &stats, sizeof(stats))) return 6;\n'
+        '    llam_runtime_destroy(rt);\n'
+        '    return s.value == 42 && stats.preempt_yields != 0 ? 0 : 7;\n}\n')
+    include = ["-I", str(sdk.include)]
+    darwin = sys.platform == "darwin"
+    shared = "-dynamiclib" if darwin else "-shared"
+    suffix = ".dylib" if darwin else ".so"
+    rpaths = ["-Wl,-rpath," + str(folder) for folder in (work, sdk.runtime.parent)]
+    provider_dso = work / ("libmanaged_provider" + suffix)
+    run([sdk.driver, *include, shared, str(provider), str(sdk.runtime), *rpaths,
+         "-o", str(provider_dso)], env=env)
+    for case, return_type in (("qualified", "void"), ("wrong-type", "unsigned")):
+        caller.write_text('#include "llam/managed.h"\n' + state +
+            return_type + ' sdk_export(struct State *);\n'
+            'void sdk_entry(void *p) { LLAM_MANAGED_IMPORT(sdk_export)(p); }\n'
+            'void sdk_release(void *p) { struct State *s = p;\n'
+            '    while (!__atomic_load_n(&s->started, __ATOMIC_ACQUIRE)) {}\n'
+            '    __atomic_store_n(&s->release, 1, __ATOMIC_RELEASE);\n}\n')
+        caller_dso = work / ("libmanaged_" + case + suffix)
+        run([sdk.driver, *include, shared, str(caller), str(provider_dso), str(sdk.runtime),
+             *rpaths, "-o", str(caller_dso)], env=env)
+        image = work / ("cross-image-" + case)
+        run([str(args.llvm_bin.resolve() / "clang"), *native_flags, *include, str(host),
+             str(caller_dso), str(sdk.runtime), *rpaths, "-o", str(image)], env=env)
+        run([str(image), *(["reject"] if case == "wrong-type" else [])], env=env)
+
+
 def test_rejections(sdk: InstalledSdk, work: Path, env: dict[str, str]) -> None:
     unknown = work / "unknown.c"
     unknown.write_text('extern long unknown_native(long);long entry(long n){return unknown_native(n);}\n')
@@ -224,10 +274,11 @@ def main() -> int:
         work = Path(temporary)
         sdk = install_sdk(args, work, env)
         test_cross_tu(sdk, work, args, env, native_flags)
+        test_cross_image(sdk, work, args, env, native_flags)
         test_scoped_tasks(sdk, work, args, env, native_flags)
         test_local_executor(sdk, work, args, env, native_flags)
         test_rejections(sdk, work, env)
-    print("test_managed_sdk: relocated SDK, cross-TU calls, typed scopes, local executor and rejection checks passed")
+    print("test_managed_sdk: relocated SDK, managed calls across objects and images, scopes and local executor passed")
     return 0
 
 

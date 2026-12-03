@@ -1,0 +1,41 @@
+/*
+ * Copyright 2026 Feralthedogg
+ * SPDX-License-Identifier: Apache-2.0
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *     https://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ * See LICENSE.
+ */
+
+LLAM_OPCODE_PROFILE(ARM_SAFE,
+    R"llam(^(add|adds|sub|subs|adc|adcs|sbc|sbcs|and|ands|orr|orn|eor|eon|bic|bics|lsl|lsr|asr|ror|)llam"
+    R"llam(lslv|lsrv|asrv|rorv|ubfiz|ubfx|sbfiz|sbfx|bfi|bfxil|extr|sxtb|sxth|sxtw|uxtb|uxth|uxtw|m)llam"
+    R"llam(add|msub|mul|mneg|smull2?|umull2?|smulh|umulh|smaddl|umaddl|smsubl|umsubl|udiv|sdiv|mov|movz)llam"
+    R"llam(|movn|movk|mvn|neg|negs|csel|csinc|csinv|csneg|cset|csetm|cinc|cinv|cneg|ccmp|ccmn|clz|c)llam"
+    R"llam(ls|rbit|rev|rev16|rev32|ldr|ldrb|ldrh|ldrsb|ldrsh|ldrsw|ldur|ldurb|ldurh|ldursb|ldursh|ld1|st1|l)llam"
+    R"llam(dursw|str|strb|strh|stur|sturb|sturh|ldp|ldpsw|stp|ldnp|stnp|ldar|ldarb|ldarh|stlr|stlrb)llam"
+    R"llam(|stlrh|ldadd[a-z]*|ldclr[a-z]*|ldeor[a-z]*|ldset[a-z]*|swp[a-z]*|cas[a-z]*|adr|adrp|b|b\)llam"
+    R"llam(.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|xpaci|xpaclri|fadd|fsub|fmul|fdiv|fmax|fmin|fmaxnm|fminnm|fn)llam"
+    R"llam(mul|fabs|fneg|fsqrt|fmov|fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnm)llam"
+    R"llam(add|fnmsub|dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|xtn2?|sqxtn)llam"
+    R"llam(2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|cmeq|cmgt|cmge|cmlt|cmle|cmhi|cmhs|cmtst|shl|ushl|sshl|)llam"
+    R"llam(ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|)llam"
+    R"llam(sqadd|sqsub|uqadd|uqsub|bsl|bit|bif|umaxv|uminv|fcmeq|fcmgt|fcmge|fcmlt|fcmle|fccmp|fccmpe)$)llam"
+)
+LLAM_OPCODE_PROFILE(X86_SAFE,
+    R"llam(^((mov|lea|add|adc|sub|sbb|and|or|xor|cmp|test|inc|dec|neg|not|shl|shr|shld|shrd|sar|rol)llam"
+    R"llam(|ror|imul|mul|idiv|div|xchg|xadd|cmpxchg)[bwlq]?|movabsq|mov[sz](bw|bl|bq|wl|wq|lq)|cmpx)llam"
+    R"llam(chg(8b|16b)|cmov[a-z]+|set[a-z]+|push[wq]?|pop[wq]?|j[a-z]+|cdq|cqo|cwd|cbw|cwde|cdqe|cl)llam"
+    R"llam(tq|cqto|cltd|nop[wql]?|(mov|add|sub|mul|div|sqrt|min|max|xor|and|or|shuf|unpck[lh])(ss|s)llam"
+    R"llam(d|ps|pd)|mov(aps|ups|apd|upd|dqa|dqu|d|q)|ucomis[sd]|cvt(ss2sd|sd2ss|si2ss[q]?|si2sd[q]?)llam"
+    R"llam()|cvtts[sd]2si[q]?|(pxor|pand|pandn|por)|(padd|psub|pmul|psll|psrl|psra|pshuf|pack|punpc)llam"
+    R"llam(k|pcmpeq|pcmpgt|pmin|pmax)[a-z0-9]+)$)llam"
+)

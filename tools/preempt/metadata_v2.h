@@ -40,6 +40,11 @@ extern "C" {
 #define LLAM_LLPM2_SECTION ".llam.managed"
 #define LLAM_LLPM2_PROFILE_LLVM23 UINT64_C(0x4c4c414d17010001)
 
+/* Temporary compiler encodings. The verifier normalizes these before sealing. */
+#define LLAM_LLPM2_ADDRESS_PE_RVA 1U
+#define LLAM_LLPM2_ADDRESS_MACH_CALLREF 2U
+#define LLAM_LLPM2_MACH_CALLREF_SECTION "__llam_callref"
+
 enum llam_llpm2_native_abi {
     LLAM_LLPM2_ABI_SYSV = 1,
     LLAM_LLPM2_ABI_DARWIN = 2,
@@ -85,8 +90,12 @@ enum llam_llpm2_entry_flag {
     LLAM_LLPM2_ENTRY_NO_PREEMPT = 2U,
     LLAM_LLPM2_ENTRY_NORETURN = 4U,
     LLAM_LLPM2_ENTRY_NATIVE_BOUNDARY = 8U,
-    LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE = 16U
+    LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE = 16U,
+    LLAM_LLPM2_ENTRY_MANAGED_IMPORT = 32U
 };
+
+#define LLAM_LLPM2_MANAGED_EXPORT_PREFIX "__llam_managed_export."
+#define LLAM_LLPM2_PE_IMPORT_PREFIX "__imp_" LLAM_LLPM2_MANAGED_EXPORT_PREFIX
 
 enum llam_llpm2_call_flag {
     LLAM_LLPM2_CALL_INDIRECT = 1U,

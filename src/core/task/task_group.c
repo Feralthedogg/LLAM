@@ -263,6 +263,23 @@ llam_task_t *llam_task_group_spawn_ex(llam_task_group_t *group,
     return task;
 }
 
+int llam_task_group_spawn_result_ex(llam_task_group_t *group,
+                                    llam_task_fn fn, void *arg,
+                                    const llam_spawn_opts_t *opts, size_t opts_size,
+                                    llam_task_t **out) {
+    LLAM_NATIVE_API_GUARD(ENOTSUP);
+
+    if (out == NULL) {
+        return EINVAL;
+    }
+    *out = llam_task_group_spawn_ex(group, fn, arg, opts, opts_size);
+    if (*out != NULL) {
+        return 0;
+    }
+    int error = llam_thread_errno_load_current();
+    return error != 0 ? error : EIO;
+}
+
 llam_task_t *llam_task_group_spawn(llam_task_group_t *group,
                                    llam_task_fn fn,
                                    void *arg,

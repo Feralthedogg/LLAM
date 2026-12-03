@@ -29,6 +29,7 @@
 #include "runtime_broker.h"
 
 #include <limits.h>
+#include <stdlib.h>
 
 #define LLAM_BROKER_TLS_OP_DEPTH 8U
 
@@ -145,15 +146,46 @@ uint64_t llam_broker_current_subject(const llam_broker_t *broker) {
     return 0U;
 }
 
-int llam_broker_lock(llam_broker_t *broker) {
-    int rc;
+/* This gate outlives individual brokers. Never hold it while taking broker
+ * lock: a lock holder (including a condition waiter) owns a gate reference. */
+static pthread_mutex_t g_llam_broker_lock_gate = PTHREAD_MUTEX_INITIALIZER;
+#if LLAM_PLATFORM_WINDOWS
+static pthread_cond_t g_llam_broker_lock_idle = { CONDITION_VARIABLE_INIT };
+#else
+static pthread_cond_t g_llam_broker_lock_idle = PTHREAD_COND_INITIALIZER;
+#endif
 
-    if (LLAM_UNLIKELY(broker == NULL || !broker->lock_initialized)) {
+static void llam_broker_unpin_lock(llam_broker_t *broker) {
+    pthread_mutex_lock(&g_llam_broker_lock_gate);
+    broker->lock_users -= 1U;
+    if (!broker->lock_initialized && broker->lock_users == 0U) {
+        (void)pthread_cond_broadcast(&g_llam_broker_lock_idle);
+    }
+    pthread_mutex_unlock(&g_llam_broker_lock_gate);
+}
+
+int llam_broker_lock(llam_broker_t *broker) {
+    if (LLAM_UNLIKELY(broker == NULL)) {
         errno = EINVAL;
         return -1;
     }
-    rc = pthread_mutex_lock(&broker->lock);
+    pthread_mutex_lock(&g_llam_broker_lock_gate);
+    if (LLAM_UNLIKELY(!broker->lock_initialized)) {
+        pthread_mutex_unlock(&g_llam_broker_lock_gate);
+        errno = EINVAL;
+        return -1;
+    }
+    if (LLAM_UNLIKELY(broker->lock_users == SIZE_MAX)) {
+        pthread_mutex_unlock(&g_llam_broker_lock_gate);
+        errno = EBUSY;
+        return -1;
+    }
+    broker->lock_users += 1U;
+    pthread_mutex_unlock(&g_llam_broker_lock_gate);
+
+    int rc = pthread_mutex_lock(&broker->lock);
     if (LLAM_UNLIKELY(rc != 0)) {
+        llam_broker_unpin_lock(broker);
         errno = rc;
         return -1;
     }
@@ -161,9 +193,25 @@ int llam_broker_lock(llam_broker_t *broker) {
 }
 
 void llam_broker_unlock(llam_broker_t *broker) {
-    if (broker != NULL && broker->lock_initialized) {
-        (void)pthread_mutex_unlock(&broker->lock);
+    (void)pthread_mutex_unlock(&broker->lock);
+    llam_broker_unpin_lock(broker);
+}
+
+/* Only the destroy leader calls this, after draining accepted operations. */
+void llam_broker_close_lock(llam_broker_t *broker) {
+    pthread_mutex_lock(&g_llam_broker_lock_gate);
+    broker->lock_initialized = false;
+    while (broker->lock_users != 0U) {
+        (void)pthread_cond_wait(&g_llam_broker_lock_idle, &g_llam_broker_lock_gate);
     }
+    pthread_mutex_unlock(&g_llam_broker_lock_gate);
+
+    if (pthread_cond_destroy(&broker->idle_cond) != 0 ||
+        pthread_mutex_destroy(&broker->lock) != 0) {
+        /* A native synchronization object still in use here violates the gate. */
+        abort();
+    }
+    broker->idle_cond_initialized = false;
 }
 
 int llam_broker_begin_op_subject(llam_broker_t *broker, uint64_t subject_id) {

@@ -144,6 +144,8 @@ int llam_mutex_lock_resolved_impl(llam_mutex_t *mutex,
                                   bool has_deadline,
                                   uint64_t deadline_ns,
                                   bool cancellable);
+llam_wait_node_t *llam_mutex_release_locked(llam_mutex_t *mutex);
+void llam_mutex_abandon_owned(llam_task_t *task);
 
 /*
  * Wait-node allocation and task tracking.

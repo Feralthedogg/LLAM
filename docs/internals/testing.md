@@ -65,16 +65,17 @@ but those drops must be accounted for by server-side stats.
 | Layer | Purpose |
 | --- | --- |
 | PR and push gates | `linux`, `macos`, and `Stress`: fast platform tests, package smoke, static checks. |
+| Managed SDK integration | `managed-integration.yml` builds and runs native managed images on Linux, macOS, and Windows. The Linux and macOS jobs also check admitted ASan and TSan images across native capture and peer restore where the matching fiber runtime is available. |
 | Stress workflow | Repeats `test_runtime_stress`, pins and reports server stress seeds, streams long logs through `scripts/run_with_timeout.py`, and uploads diagnostics on failure or timeout. |
 | Nightly deep CI | `nightly.yml`: longer POSIX and Windows stress, deterministic fuzz, ASan/UBSan, allowed-failure Linux TSan diagnostics, benchmark guardrails. |
 | Weekly soak | `soak.yml`: direct runtime soak plus the hour-long composite profile on Linux x86_64 and macOS arm64. |
 | Runtime benchmarks | `benchmarks.yml`: scheduled LLAM/Go/Tokio comparisons with CSV/PNG artifacts. |
 | Runtime diagnostic | `runtime-diagnostic.yml`: manually dispatched failure capture, with `scope` set to `all`, `linux`, `macos`, or `tsan`. |
 
-Linux TSan is intentionally diagnostic rather than a hard push gate, because
-stackful fiber runtimes can expose sanitizer-runtime interaction differences across
-hosted environments. ASan/UBSan, direct runtime tests, stress jobs, and regular
-platform CI remain hard gates.
+The Nightly Deep CI Linux TSan runtime-wide lane is diagnostic. The managed SDK
+integration gate requires the focused ASan and TSan capture and restore tests
+on its qualifying hosts. ASan/UBSan, direct runtime tests, stress jobs, and
+regular platform CI remain hard gates.
 
 Long-running stress jobs stream partial output through `scripts/run_with_timeout.py`,
 request a signal-driven runtime dump before timeout shutdown on POSIX stress

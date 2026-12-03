@@ -317,7 +317,19 @@ static bool local_rejects_closing_binding(void) {
 
 /* A native-affine fail-stop hook for the fixture: fail without unwinding a
  * parent stack whose children might still own a loan. */
-void execution_fixture_abort(void) { _Exit(125); }
+void execution_fixture_abort(unsigned line) {
+    fprintf(stderr, "managed local executor fixture failed at line %u\n", line);
+#if LLAM_ASYNC_CONTEXT_SHARED
+    llam_async_shared_stats_t stats;
+    llam_worker_t *worker = g_llam_tls_worker;
+    if (worker != NULL && llam_async_shared_worker_stats(worker, &stats)) {
+        fprintf(stderr, "managed local executor: requests=%llu captures=%llu restores=%llu execution_debt=%llu\n",
+                (unsigned long long)stats.requests, (unsigned long long)stats.captures,
+                (unsigned long long)stats.restores, (unsigned long long)stats.execution_debt);
+    }
+#endif
+    _Exit(125);
+}
 
 #if defined(LLAM_EXECUTION_FIXTURE_PATH)
 static void *local_native_identity(void *argument) {
@@ -344,9 +356,9 @@ static void *local_native_release(void *argument) {
     local_executor_native_work_t *work = argument;
     uint64_t limit = llam_now_ns() + UINT64_C(5000000000);
     for (;;) {
-        if (atomic_load(&work->errors)) execution_fixture_abort();
+        if (atomic_load(&work->errors)) execution_fixture_abort(__LINE__);
         if (atomic_load(&work->draining) && native_root_parked(work)) break;
-        if (llam_now_ns() >= limit) execution_fixture_abort();
+        if (llam_now_ns() >= limit) execution_fixture_abort(__LINE__);
         struct timespec pause = {.tv_sec = 0, .tv_nsec = 100000L};
         nanosleep(&pause, NULL);
     }

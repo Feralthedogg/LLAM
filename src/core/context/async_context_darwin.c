@@ -21,6 +21,12 @@
 #if LLAM_PLATFORM_DARWIN && LLAM_ARCH_AARCH64 && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
 #include <sys/sysctl.h>
 
+/* These Mach adapters can run while a target owns compiler-rt's locks.
+ * No sanitizer callback can execute between an owned suspend and resume. */
+#if LLAM_SANITIZER_FIBERS && defined(__clang__)
+#pragma clang attribute push (__attribute__((disable_sanitizer_instrumentation)), apply_to = function)
+#endif
+
 static pthread_once_t g_darwin_async_profile_once = PTHREAD_ONCE_INIT;
 static bool g_darwin_async_cpu_has_no_sme;
 
@@ -203,10 +209,16 @@ int llam_darwin_async_redirect(llam_darwin_async_transaction_t *tx,
     return 0;
 }
 
-int llam_darwin_async_write(llam_darwin_async_transaction_t *tx,
-                             const llam_darwin_async_machine_t *captured) {
+static uint64_t llam_darwin_async_migration_profile(const void *context) {
+    const llam_darwin_async_machine_t *machine = context;
+    return ((uint64_t)machine->general.__pad << 32U) |
+        (machine->general.__cpsr & ~LLAM_DARWIN_ASYNC_NZCV_MASK);
+}
+
+static int llam_darwin_async_write_state(llam_darwin_async_transaction_t *tx,
+                                         const llam_darwin_async_machine_t *captured, bool peer) {
     if (tx == NULL || !tx->suspended || tx->mutated ||
-        captured == NULL || !captured->valid || captured->origin_thread != tx->thread) {
+        captured == NULL || !captured->valid || (!peer && captured->origin_thread != tx->thread)) {
         return llam_darwin_async_error(EINVAL);
     }
     /* Verify the destination is still in the same qualified baseline profile. */
@@ -218,19 +230,29 @@ int llam_darwin_async_write(llam_darwin_async_transaction_t *tx,
     if (thread_get_state(tx->thread, ARM_THREAD_STATE64, (thread_state_t)&current, &count) != KERN_SUCCESS ||
         count != ARM_THREAD_STATE64_COUNT ||
         (current.__cpsr & ~LLAM_DARWIN_ASYNC_NZCV_MASK) !=
-            (captured->general.__cpsr & ~LLAM_DARWIN_ASYNC_NZCV_MASK)) {
+            (captured->general.__cpsr & ~LLAM_DARWIN_ASYNC_NZCV_MASK) ||
+        (peer && current.__pad != captured->general.__pad)) {
         return llam_darwin_async_error(ENOTSUP);
     }
+    arm_thread_state64_t general = captured->general;
+    /* The AArch64 Darwin profile never allocates the platform register in G.
+     * Retain the destination thread's x18 on a peer restore. */
+    if (peer) general.__x[18] = current.__x[18];
     if (llam_darwin_async_set_state(tx->thread, ARM_NEON_STATE64,
                          (thread_state_t)&captured->neon, ARM_NEON_STATE64_COUNT) != KERN_SUCCESS) {
         llam_darwin_async_uncertain();
     }
     tx->mutated = true;
     if (llam_darwin_async_set_state(tx->thread, ARM_THREAD_STATE64,
-                         (thread_state_t)&captured->general, ARM_THREAD_STATE64_COUNT) != KERN_SUCCESS) {
+                         (thread_state_t)&general, ARM_THREAD_STATE64_COUNT) != KERN_SUCCESS) {
         llam_darwin_async_uncertain();
     }
     return 0;
+}
+
+int llam_darwin_async_write(llam_darwin_async_transaction_t *tx,
+                             const llam_darwin_async_machine_t *captured) {
+    return llam_darwin_async_write_state(tx, captured, false);
 }
 
 void llam_darwin_async_resume(llam_darwin_async_transaction_t *tx) {
@@ -330,6 +352,11 @@ static int llam_darwin_runtime_restore(void *opaque, const void *context) {
     return llam_darwin_async_write(&binding->transaction, context);
 }
 
+static int llam_darwin_runtime_restore_peer(void *opaque, const void *context) {
+    llam_darwin_runtime_binding_t *binding = opaque;
+    return llam_darwin_async_write_state(&binding->transaction, context, true);
+}
+
 static void llam_darwin_runtime_resume(void *opaque) {
     llam_darwin_runtime_binding_t *binding = opaque;
     llam_darwin_async_resume(&binding->transaction);
@@ -358,6 +385,8 @@ const llam_async_native_ops_t g_llam_darwin_async_ops = {
     .read = llam_darwin_runtime_read,
     .redirect = llam_darwin_runtime_redirect,
     .restore = llam_darwin_runtime_restore,
+    .migration_profile = llam_darwin_async_migration_profile,
+    .restore_peer = llam_darwin_runtime_restore_peer,
     .resume = llam_darwin_runtime_resume,
     .pc = llam_darwin_runtime_pc,
     .sp = llam_darwin_runtime_sp,
@@ -365,5 +394,9 @@ const llam_async_native_ops_t g_llam_darwin_async_ops = {
     .save_gate = llam_darwin_async_save_gate,
     .observe_sp = llam_darwin_runtime_observe_sp
 };
+
+#if LLAM_SANITIZER_FIBERS && defined(__clang__)
+#pragma clang attribute pop
+#endif
 
 #endif

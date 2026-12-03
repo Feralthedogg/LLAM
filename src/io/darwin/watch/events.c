@@ -110,12 +110,20 @@ void llam_darwin_handle_poll_watch_event(llam_node_t *node, llam_poll_watch_t *w
     }
 }
 
+static int llam_darwin_accept_ready(int fd) {
+    llam_darwin_fd_mode_t mode;
+    if (llam_darwin_fd_begin(fd, true, &mode) <= 0) {
+        return -1;
+    }
+    int accepted = accept(fd, NULL, NULL);
+    llam_darwin_fd_end(fd, &mode);
+    return accepted;
+}
+
 /** @brief Drain accept readiness for a Darwin accept watch. */
 void llam_darwin_handle_accept_watch_event(llam_node_t *node, llam_accept_watch_t *watch) {
     llam_darwin_accept_completion_t *completion_head = NULL;
     llam_darwin_accept_completion_t *completion_tail = NULL;
-    int saved_flags = 0;
-    bool restore_flags = false;
     unsigned drained = 0U;
     bool rearm = false;
     bool release_pending = false;
@@ -147,64 +155,60 @@ void llam_darwin_handle_accept_watch_event(llam_node_t *node, llam_accept_watch_
     }
     pthread_mutex_unlock(&node->watch_lock);
 
-    if (llam_darwin_fd_set_nonblocking(watch->fd, &saved_flags, &restore_flags) != 0) {
-        accept_error = errno;
-    } else {
-        for (;;) {
-            llam_io_req_t *waiter;
-            int accepted_fd;
+    for (;;) {
+        llam_io_req_t *waiter;
+        int accepted_fd;
 
-            accepted_fd = accept(watch->fd, NULL, NULL);
-            if (accepted_fd >= 0) {
-                unsigned live_target = UINT_MAX;
+        accepted_fd = llam_darwin_accept_ready(watch->fd);
+        if (accepted_fd >= 0) {
+            unsigned live_target = UINT_MAX;
 
-                drained += 1U;
+            drained += 1U;
 
-                pthread_mutex_lock(&node->watch_lock);
-                waiter = llam_accept_watch_pop_waiter(watch);
-                if (waiter == NULL) {
-                    if (watch->migrate_target_node_index != UINT_MAX &&
-                        watch->migrate_target_node_index != node->index) {
-                        // Accepted fd ownership transfers to the target watch or fallback storage.
-                        live_target = watch->migrate_target_node_index;
-                    } else {
-                        llam_accept_watch_push_ready(watch, accepted_fd);
-                    }
-                    pthread_mutex_unlock(&node->watch_lock);
-                    if (live_target != UINT_MAX &&
-                        !llam_forward_live_accept_watch_ready(node, watch->fd, live_target, accepted_fd)) {
-                        pthread_mutex_lock(&node->watch_lock);
-                        llam_accept_watch_push_ready(watch, accepted_fd);
-                        pthread_mutex_unlock(&node->watch_lock);
-                    }
-                    if (drained >= LLAM_WATCH_READY_DEPTH_MAX) {
-                        break;
-                    }
-                    continue;
+            pthread_mutex_lock(&node->watch_lock);
+            waiter = llam_accept_watch_pop_waiter(watch);
+            if (waiter == NULL) {
+                if (watch->migrate_target_node_index != UINT_MAX &&
+                    watch->migrate_target_node_index != node->index) {
+                    // Accepted fd ownership transfers to the target watch or fallback storage.
+                    live_target = watch->migrate_target_node_index;
+                } else {
+                    llam_accept_watch_push_ready(watch, accepted_fd);
                 }
                 pthread_mutex_unlock(&node->watch_lock);
-
-                if (!llam_darwin_accept_completion_push(&completion_head, &completion_tail, waiter, accepted_fd)) {
-                    close(accepted_fd);
-                    accept_error = ENOMEM;
-                    break;
+                if (live_target != UINT_MAX &&
+                    !llam_forward_live_accept_watch_ready(node, watch->fd, live_target, accepted_fd)) {
+                    pthread_mutex_lock(&node->watch_lock);
+                    llam_accept_watch_push_ready(watch, accepted_fd);
+                    pthread_mutex_unlock(&node->watch_lock);
                 }
                 if (drained >= LLAM_WATCH_READY_DEPTH_MAX) {
                     break;
                 }
                 continue;
             }
-            if (errno == EINTR) {
-                continue;
-            }
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            pthread_mutex_unlock(&node->watch_lock);
+
+            if (!llam_darwin_accept_completion_push(&completion_head, &completion_tail, waiter, accepted_fd)) {
+                close(accepted_fd);
+                accept_error = ENOMEM;
                 break;
             }
-            accept_error = errno;
+            if (drained >= LLAM_WATCH_READY_DEPTH_MAX) {
+                break;
+            }
+            continue;
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
             break;
         }
-        llam_darwin_fd_restore(watch->fd, saved_flags, restore_flags);
+        accept_error = errno;
+        break;
     }
+
 
     pthread_mutex_lock(&node->watch_lock);
     if (watch->active) {
@@ -303,12 +307,22 @@ void llam_darwin_handle_accept_watch_event(llam_node_t *node, llam_accept_watch_
     llam_darwin_complete_accept_completions(node, completion_head);
 }
 
+static ssize_t llam_darwin_recv_ready(int fd, void *buffer, size_t capacity) {
+#if defined(MSG_DONTWAIT)
+    return recv(fd, buffer, capacity, MSG_DONTWAIT);
+#else
+    llam_darwin_fd_mode_t mode;
+    if (llam_darwin_fd_begin(fd, true, &mode) <= 0) {
+        return -1;
+    }
+    ssize_t result = recv(fd, buffer, capacity, 0);
+    llam_darwin_fd_end(fd, &mode);
+    return result;
+#endif
+}
+
 /** @brief Drain receive readiness for a Darwin receive watch. */
 void llam_darwin_handle_recv_watch_event(llam_node_t *node, llam_recv_watch_t *watch) {
-#if !defined(MSG_DONTWAIT)
-    int saved_flags = 0;
-    bool restore_flags = false;
-#endif
     bool rearm = false;
     bool release_pending = false;
     unsigned drained = 0U;
@@ -341,83 +355,70 @@ void llam_darwin_handle_recv_watch_event(llam_node_t *node, llam_recv_watch_t *w
     }
     pthread_mutex_unlock(&node->watch_lock);
 
-#if !defined(MSG_DONTWAIT)
-    if (llam_darwin_fd_set_nonblocking(watch->fd, &saved_flags, &restore_flags) != 0) {
-        recv_error = errno;
-    } else {
-#endif
-        for (;;) {
-            ssize_t received;
-            llam_io_req_t *waiter = NULL;
-            unsigned live_target = UINT_MAX;
+    for (;;) {
+        ssize_t received;
+        llam_io_req_t *waiter = NULL;
+        unsigned live_target = UINT_MAX;
 
-#if defined(MSG_DONTWAIT)
-            received = recv(watch->fd, packet, sizeof(packet), MSG_DONTWAIT);
-#else
-            received = recv(watch->fd, packet, sizeof(packet), 0);
-#endif
-            if (received >= 0) {
-                drained += 1U;
-                pthread_mutex_lock(&node->watch_lock);
-                waiter = llam_recv_watch_pop_waiter(watch);
-                if (waiter == NULL) {
-                    if (watch->migrate_target_node_index != UINT_MAX &&
-                        watch->migrate_target_node_index != node->index) {
-                        // Forward copied packet bytes when migration takes over this fd.
-                        live_target = watch->migrate_target_node_index;
-                    } else if (!llam_recv_watch_push_ready_copy(watch, packet, (size_t)received)) {
+        received = llam_darwin_recv_ready(watch->fd, packet, sizeof(packet));
+        if (received >= 0) {
+            drained += 1U;
+            pthread_mutex_lock(&node->watch_lock);
+            waiter = llam_recv_watch_pop_waiter(watch);
+            if (waiter == NULL) {
+                if (watch->migrate_target_node_index != UINT_MAX &&
+                    watch->migrate_target_node_index != node->index) {
+                    // Forward copied packet bytes when migration takes over this fd.
+                    live_target = watch->migrate_target_node_index;
+                } else if (!llam_recv_watch_push_ready_copy(watch, packet, (size_t)received)) {
+                    recv_error = ENOMEM;
+                }
+                pthread_mutex_unlock(&node->watch_lock);
+                if (live_target != UINT_MAX &&
+                    !llam_forward_live_recv_watch_ready(node,
+                                                      watch->fd,
+                                                      watch->st_dev,
+                                                      watch->st_ino,
+                                                      live_target,
+                                                      packet,
+                                                      (size_t)received)) {
+                    pthread_mutex_lock(&node->watch_lock);
+                    if (!llam_recv_watch_push_ready_copy(watch, packet, (size_t)received)) {
                         recv_error = ENOMEM;
                     }
                     pthread_mutex_unlock(&node->watch_lock);
-                    if (live_target != UINT_MAX &&
-                        !llam_forward_live_recv_watch_ready(node,
-                                                          watch->fd,
-                                                          watch->st_dev,
-                                                          watch->st_ino,
-                                                          live_target,
-                                                          packet,
-                                                          (size_t)received)) {
-                        pthread_mutex_lock(&node->watch_lock);
-                        if (!llam_recv_watch_push_ready_copy(watch, packet, (size_t)received)) {
-                            recv_error = ENOMEM;
-                        }
-                        pthread_mutex_unlock(&node->watch_lock);
-                    }
-                    if (recv_error != 0) {
-                        break;
-                    }
-                    if (drained >= LLAM_WATCH_READY_DEPTH_MAX) {
-                        break;
-                    }
-                    continue;
                 }
-                pthread_mutex_unlock(&node->watch_lock);
-
-                if (!llam_darwin_assign_owned_buffer(waiter, packet, (size_t)received, NULL, 0U)) {
-                    llam_io_complete_req(node, waiter, -ENOMEM, false);
-                    recv_error = ENOMEM;
+                if (recv_error != 0) {
                     break;
                 }
-                waiter->use_provided_buffer = false;
-                llam_io_complete_req(node, waiter, (int)received, false);
                 if (drained >= LLAM_WATCH_READY_DEPTH_MAX) {
                     break;
                 }
                 continue;
             }
-            if (errno == EINTR) {
-                continue;
-            }
-            if (errno == EAGAIN || errno == EWOULDBLOCK) {
+            pthread_mutex_unlock(&node->watch_lock);
+
+            if (!llam_darwin_assign_owned_buffer(waiter, packet, (size_t)received, NULL, 0U)) {
+                llam_io_complete_req(node, waiter, -ENOMEM, false);
+                recv_error = ENOMEM;
                 break;
             }
-            recv_error = errno;
+            waiter->use_provided_buffer = false;
+            llam_io_complete_req(node, waiter, (int)received, false);
+            if (drained >= LLAM_WATCH_READY_DEPTH_MAX) {
+                break;
+            }
+            continue;
+        }
+        if (errno == EINTR) {
+            continue;
+        }
+        if (errno == EAGAIN || errno == EWOULDBLOCK) {
             break;
         }
-#if !defined(MSG_DONTWAIT)
-        llam_darwin_fd_restore(watch->fd, saved_flags, restore_flags);
+        recv_error = errno;
+        break;
     }
-#endif
 
     pthread_mutex_lock(&node->watch_lock);
     if (watch->active) {

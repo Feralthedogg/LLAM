@@ -21,6 +21,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/SmallPtrSet.h"
+#include "llvm/ADT/StringSwitch.h"
 #include "llvm/Analysis/TargetLibraryInfo.h"
 #include "llvm/IR/Constants.h"
 #include "llvm/IR/GlobalAlias.h"
@@ -36,6 +37,7 @@
 #include "llvm/Transforms/Utils/ModuleUtils.h"
 #include "llvm/Transforms/Utils/BasicBlockUtils.h"
 #include "llvm/Transforms/Utils/CallPromotionUtils.h"
+#include "llvm/Transforms/Utils/LowerMemIntrinsics.h"
 
 #include <cstdlib>
 #include <functional>
@@ -93,8 +95,67 @@ void lowerFiniteIndirectCalls(Module &M) {
     }
 }
 
-void lowerManagedTargetMarkers(Module &M) {
-    Function *Marker = M.getFunction("__llam_managed_target");
+bool crossImageTarget(const Module &M) {
+    const Triple &Target = M.getTargetTriple();
+    return Target.isOSLinux() || Target.isOSDarwin() ||
+           (Target.isOSWindows() && Target.getArch() == Triple::x86_64);
+}
+
+std::string managedExportName(const Function &F) {
+    return (LLAM_LLPM2_MANAGED_EXPORT_PREFIX + F.getName()).str();
+}
+
+GlobalVariable *managedImportSlot(Module &M, Function &Target) {
+    const bool Pe = M.getTargetTriple().isOSWindows();
+    std::string ExportName = managedExportName(Target);
+    std::string SlotName = (Pe ? LLAM_LLPM2_PE_IMPORT_PREFIX : "__llam_import_slot.") + Target.getName().str();
+    if (M.getNamedValue(ExportName) != nullptr || M.getNamedValue(SlotName) != nullptr)
+        report_fatal_error("LLAM managed import/export name is reserved");
+    Constant *Initializer = Pe ? nullptr :
+        Function::Create(Target.getFunctionType(), GlobalValue::ExternalLinkage, ExportName, &M);
+    auto *Slot = new GlobalVariable(M, Target.getType(), true,
+        Pe ? GlobalValue::ExternalLinkage : GlobalValue::InternalLinkage, Initializer, SlotName);
+    if (Pe) {
+        // The linker defines this symbol at the loader's eager IAT slot.
+        Slot->setDSOLocal(true);
+    } else {
+        Slot->setExternallyInitialized(true);
+        appendToCompilerUsed(M, {Slot});
+    }
+    Slot->setAlignment(Align(8));
+    return Slot;
+}
+
+Function *createManagedImport(Module &M, Function &Target) {
+    if (!crossImageTarget(M) || !Target.isDeclaration() || !llam::scalarCABI(Target))
+        report_fatal_error("LLAM managed imports require a portable external C function on ELF, Mach-O or x64 PE");
+    auto *Bridge = Function::Create(Target.getFunctionType(), GlobalValue::InternalLinkage,
+        ("__llam_import." + Target.getName()).str(), &M);
+    auto *Slot = managedImportSlot(M, Target);
+    Bridge->addFnAttr(Attribute::NoInline);
+    Bridge->addFnAttr("llam.foreign.effect", "0");
+    Bridge->addFnAttr("llam.managed.class", "0");
+    Bridge->addFnAttr("llam.managed.flags", std::to_string(
+        LLAM_LLPM2_ENTRY_INTERNAL | LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE | LLAM_LLPM2_ENTRY_MANAGED_IMPORT));
+    Bridge->addFnAttr("llam.managed.effects", "1");
+    Bridge->addFnAttr("llam.managed.type", std::to_string(managedTypeIdentity(Target)));
+    Bridge->addFnAttr("llam.managed.native", Bridge->getName());
+    Bridge->addFnAttr("llam.runtime.binding", Slot->getName());
+    Bridge->addFnAttr("llam.runtime.contract", "0");
+    IRBuilder<> B(BasicBlock::Create(M.getContext(), "managed.import", Bridge));
+    LoadInst *Pointer = B.CreateLoad(Target.getType(), Slot);
+    Pointer->setVolatile(true);
+    SmallVector<Value *, 8> Args;
+    for (Argument &Arg : Bridge->args()) Args.push_back(&Arg);
+    CallInst *Call = B.CreateCall(Target.getFunctionType(), Pointer, Args);
+    Call->setTailCallKind(CallInst::TCK_NoTail);
+    if (Bridge->getReturnType()->isVoidTy()) B.CreateRetVoid();
+    else B.CreateRet(Call);
+    return Bridge;
+}
+
+void lowerManagedTargetMarkers(Module &M, StringRef MarkerName, bool Import) {
+    Function *Marker = M.getFunction(MarkerName);
     if (Marker == nullptr) return;
     if (!Marker->isDeclaration() || !llam::matchesContract(*Marker, "pp")) {
         report_fatal_error("LLAM managed target marker ABI is unqualified");
@@ -126,7 +187,11 @@ void lowerManagedTargetMarkers(Module &M) {
         }
         if (Uses.empty()) report_fatal_error("LLAM managed target marker has no checked call");
         Function *Body = Target;
-        if (Target->isDeclaration()) {
+        if (Import) {
+            Function *&Bridge = Declarations[Target];
+            if (Bridge == nullptr) Bridge = createManagedImport(M, *Target);
+            Body = Bridge;
+        } else if (Target->isDeclaration()) {
             Function *&Declaration = Declarations[Target];
             if (Declaration == nullptr) {
                 std::string Name = (Target->getName() + ".llam.body").str();
@@ -182,6 +247,104 @@ bool referencesTLS(const Value *V, unsigned Depth = 0U) {
     return false;
 }
 
+// Compiler-rt's fatal minimal UBSan ABI is void(void). The diagnostic runs
+// inside a native guard and terminates before it could return to managed code.
+bool fatalUBSanHandler(const Function &F) {
+    StringRef Name = F.getName();
+    if (!F.doesNotReturn() || !F.doesNotThrow() || F.getCallingConv() != CallingConv::C ||
+        F.getAddressSpace() != 0U || F.isVarArg() || !F.arg_empty() || !F.getReturnType()->isVoidTy() ||
+        !Name.consume_front("__ubsan_handle_") || !Name.consume_back("_minimal_abort")) return false;
+    return StringSwitch<bool>(Name)
+        .Cases({"add_overflow", "sub_overflow", "mul_overflow", "negate_overflow",
+                "divrem_overflow", "shift_out_of_bounds", "out_of_bounds", "local_out_of_bounds",
+                "type_mismatch", "alignment_assumption", "pointer_overflow", "float_cast_overflow",
+                "load_invalid_value", "invalid_builtin", "vla_bound_not_positive",
+                "nonnull_arg", "nonnull_return", "function_type_mismatch"}, true)
+        .Default(false);
+}
+
+bool sanitizerAccessWidth(StringRef Width) {
+    return StringSwitch<bool>(Width).Cases({"1", "2", "4", "8", "16"}, true).Default(false);
+}
+
+StringRef asanContract(StringRef Name) {
+    if (Name == "handle_no_return") return "v";
+    if (Name == "memset") return "ppiq";
+    if (Name == "memcpy" || Name == "memmove") return "pppq";
+    if (Name.consume_front("set_shadow_"))
+        return StringSwitch<StringRef>(Name)
+            .Cases({"00", "01", "02", "03", "04", "05", "06", "07", "f1", "f2", "f3", "f5", "f8"}, "vqq")
+            .Default("");
+    if (Name.consume_front("stack_malloc_always_") || Name.consume_front("stack_malloc_"))
+        return StringSwitch<StringRef>(Name).Cases({"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}, "qq").Default("");
+    if (Name.consume_front("stack_free_"))
+        return StringSwitch<StringRef>(Name).Cases({"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}, "vqq").Default("");
+    Name.consume_front("report_");
+    if (!(Name.consume_front("load") || Name.consume_front("store"))) return "";
+    if (Name == "N" || Name == "_n") return "vqq";
+    return sanitizerAccessWidth(Name) ? "vq" : "";
+}
+
+bool tsanAtomicContract(const Function &F, StringRef Name) {
+    const auto [Width, Operation] = Name.split('_');
+    unsigned Bits = StringSwitch<unsigned>(Width)
+        .Case("8", 8).Case("16", 16).Case("32", 32).Case("64", 64).Case("128", 128).Default(0);
+    if (Bits == 0U || !llam::scalarCABI(F)) return false;
+    LLVMContext &C = F.getContext();
+    Type *Value = IntegerType::get(C, Bits);
+    Type *Pointer = PointerType::getUnqual(C);
+    Type *Order = Type::getInt32Ty(C);
+    Type *Void = Type::getVoidTy(C);
+    const FunctionType *Expected = nullptr;
+    if (Operation == "load") Expected = FunctionType::get(Value, {Pointer, Order}, false);
+    else if (Operation == "store") Expected = FunctionType::get(Void, {Pointer, Value, Order}, false);
+    else if (Operation == "compare_exchange_val")
+        Expected = FunctionType::get(Value, {Pointer, Value, Value, Order, Order}, false);
+    else if (StringSwitch<bool>(Operation)
+             .Cases({"exchange", "fetch_add", "fetch_sub", "fetch_and", "fetch_or", "fetch_xor", "fetch_nand"}, true)
+             .Default(false))
+        Expected = FunctionType::get(Value, {Pointer, Value, Order}, false);
+    return F.getFunctionType() == Expected;
+}
+
+StringRef tsanContract(StringRef Name) {
+    if (Name == "func_entry" || Name == "vptr_read") return "vp";
+    if (Name == "func_exit") return "v";
+    if (Name == "vptr_update") return "vpp";
+    if (Name == "atomic_thread_fence" || Name == "atomic_signal_fence") return "vi";
+    if (Name == "read_range" || Name == "write_range") return "vpq";
+    if (Name == "memcpy" || Name == "memmove") return "pppq";
+    if (Name == "memset") return "ppiq";
+    Name.consume_front("unaligned_");
+    Name.consume_front("volatile_");
+    if (!(Name.consume_front("read_write") || Name.consume_front("read") || Name.consume_front("write")))
+        return "";
+    return sanitizerAccessWidth(Name) ? "vp" : "";
+}
+
+// Compiler-rt callbacks execute under the native guard, outside the set of
+// capturable PCs. Check the exact generated call ABI before granting an effect.
+bool sanitizerCallback(const Function &F) {
+    if (!F.isDeclaration()) return false;
+    StringRef Name = F.getName();
+    if (Name.consume_front("__asan_")) {
+        StringRef Signature = asanContract(Name);
+        return !Signature.empty() && llam::matchesContract(F, Signature);
+    }
+    if (!Name.consume_front("__tsan_")) return false;
+    StringRef Signature = tsanContract(Name);
+    if (!Signature.empty()) return llam::matchesContract(F, Signature);
+    return Name.consume_front("atomic") && tsanAtomicContract(F, Name);
+}
+
+bool sanitizerStartup(const Function &F) {
+    // These compiler-rt initializers must run before managed task admission.
+    // The usual final-machine call contract still refuses calls to them in G.
+    return F.hasLocalLinkage() && F.arg_empty() && F.getReturnType()->isVoidTy() &&
+        (F.getName() == "asan.module_ctor" || F.getName() == "asan.module_dtor" ||
+         F.getName() == "tsan.module_ctor");
+}
+
 unsigned declaredEffect(const Function &F,
                         const DenseMap<const Function *, std::string> &Annotations,
                         const TargetLibraryInfo &TLI) {
@@ -194,6 +357,8 @@ unsigned declaredEffect(const Function &F,
     if (Annotation.contains("llam-foreign-blocking;")) return LLAM_LLPM2_EFFECT_FOREIGN_BLOCKING;
     if (Annotation.contains("llam-native-affine;")) return LLAM_LLPM2_EFFECT_NATIVE_AFFINE;
     if (const llam::RuntimeContract *Contract = llam::runtimeContract(F)) return Contract->Effect;
+    if (fatalUBSanHandler(F)) return LLAM_LLPM2_EFFECT_FOREIGN_FAST;
+    if (sanitizerCallback(F)) return LLAM_LLPM2_EFFECT_FOREIGN_FAST;
     // The SDK contract and LLVM's target libc model must agree on both the
     // symbol and its ABI. A familiar spelling alone never grants an effect.
     LibFunc LibraryFunction;
@@ -269,6 +434,59 @@ void lowerMemoryIntrinsics(Module &M) {
     }
 }
 
+void lowerMemoryPatterns(Module &M) {
+    SmallVector<MemSetPatternInst *, 8> Patterns;
+    for (Function &F : M) {
+        for (Instruction &I : instructions(F)) {
+            auto *Pattern = dyn_cast<MemSetPatternInst>(&I);
+            if (Pattern != nullptr && !Pattern->isVolatile() &&
+                Pattern->getDestAddressSpace() == 0U &&
+                !M.getDataLayout().getTypeStoreSize(Pattern->getValue()->getType()).isScalable()) {
+                Patterns.push_back(Pattern);
+            }
+        }
+    }
+    for (MemSetPatternInst *Pattern : Patterns) {
+        // Do not leave late target lowering free to introduce a libc call.
+        // LLVM's expansion preserves element count, alignment, and bit layout.
+        expandMemSetPatternAsLoop(Pattern);
+        Pattern->eraseFromParent();
+    }
+}
+
+bool qualifiedIntrinsic(const Function &F) {
+    switch (F.getIntrinsicID()) {
+    case Intrinsic::sadd_with_overflow:
+    case Intrinsic::uadd_with_overflow:
+    case Intrinsic::ssub_with_overflow:
+    case Intrinsic::usub_with_overflow:
+    case Intrinsic::smul_with_overflow:
+    case Intrinsic::umul_with_overflow:
+    case Intrinsic::fshl:
+    case Intrinsic::fshr:
+    case Intrinsic::fabs:
+    case Intrinsic::ubsantrap:
+    case Intrinsic::returnaddress:
+    case Intrinsic::experimental_cttz_elts:
+    case Intrinsic::experimental_vector_match:
+    case Intrinsic::experimental_vector_extract_last_active:
+        return true;
+    default:
+        break;
+    }
+    StringRef Name = F.getName();
+    return Name.starts_with("llvm.dbg.") || Name.starts_with("llvm.lifetime.") ||
+           Name == "llvm.assume" || Name.starts_with("llvm.fmuladd.") ||
+           Name.starts_with("llvm.threadlocal.address.") || Name.starts_with("llvm.fma.") ||
+           Name.starts_with("llvm.sqrt.") || Name.starts_with("llvm.smax.") ||
+           Name.starts_with("llvm.smin.") || Name.starts_with("llvm.umax.") ||
+           Name.starts_with("llvm.umin.") || Name.starts_with("llvm.uadd.sat.") ||
+           Name.starts_with("llvm.usub.sat.") || Name.starts_with("llvm.sadd.sat.") ||
+           Name.starts_with("llvm.ssub.sat.") || Name.starts_with("llvm.vector.reduce.") ||
+           Name.starts_with("llvm.abs.") || Name.starts_with("llvm.ctpop.") ||
+           Name.starts_with("llvm.ctlz.") || Name.starts_with("llvm.cttz.");
+}
+
 unsigned localEffects(Function &F,
                       const DenseMap<const Function *, std::string> &Annotations,
                       const TargetLibraryInfo &TLI) {
@@ -306,18 +524,7 @@ unsigned localEffects(Function &F,
         } else if (!llam::managedCallMatches(*Call, *Callee)) {
             Effects |= Unknown;
         } else if (Callee->isIntrinsic()) {
-            StringRef Name = Callee->getName();
-            if (!(Name.starts_with("llvm.dbg.") || Name.starts_with("llvm.lifetime.") ||
-                  Name == "llvm.assume" || Name.starts_with("llvm.fmuladd.") ||
-                  Name.starts_with("llvm.threadlocal.address.") ||
-                  Name.starts_with("llvm.fma.") || Name.starts_with("llvm.sqrt.") ||
-                  Name.starts_with("llvm.smax.") || Name.starts_with("llvm.smin.") ||
-                  Name.starts_with("llvm.umax.") || Name.starts_with("llvm.umin.") ||
-                  Name.starts_with("llvm.uadd.sat.") || Name.starts_with("llvm.usub.sat.") ||
-                  Name.starts_with("llvm.sadd.sat.") || Name.starts_with("llvm.ssub.sat.") ||
-                  Name.starts_with("llvm.vector.reduce.") ||
-                  Name.starts_with("llvm.abs.") || Name.starts_with("llvm.ctpop.") ||
-                  Name.starts_with("llvm.ctlz.") || Name.starts_with("llvm.cttz."))) {
+            if (!qualifiedIntrinsic(*Callee)) {
                 Effects |= Unknown;
             }
         } else if (Callee->isDeclaration()) {
@@ -332,14 +539,35 @@ unsigned localEffects(Function &F,
     return Effects;
 }
 
+bool normalizePrivateCallingConvention(Function &F) {
+    if (!F.hasLocalLinkage() || F.getCallingConv() != CallingConv::Fast || F.hasAddressTaken())
+        return false;
+    F.setCallingConv(CallingConv::C);
+    for (User *U : F.users()) {
+        if (auto *Call = dyn_cast<CallBase>(U)) Call->setCallingConv(CallingConv::C);
+    }
+    return true;
+}
+
+class ManagedABIPass : public PassInfoMixin<ManagedABIPass> {
+public:
+    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+        bool Changed = false;
+        for (Function &F : M) Changed |= normalizePrivateCallingConvention(F);
+        return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    }
+};
+
 class ManagedPass : public PassInfoMixin<ManagedPass> {
 public:
     PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
         llam::rejectRetiredBSDTarget(M.getTargetTriple());
         const bool Required = std::getenv("LLAM_MANAGED_REQUIRED") != nullptr;
-        lowerManagedTargetMarkers(M);
+        lowerManagedTargetMarkers(M, "__llam_managed_target", false);
+        lowerManagedTargetMarkers(M, "__llam_managed_import", true);
         lowerFiniteIndirectCalls(M);
         lowerMemoryIntrinsics(M);
+        lowerMemoryPatterns(M);
         TargetLibraryInfoImpl LibraryModel(M.getTargetTriple());
         TargetLibraryInfo TLI(LibraryModel);
         auto Annotations = annotations(M);
@@ -355,17 +583,14 @@ public:
         SmallString<32> BuildId;
         MD5::stringifyResult(Sum, BuildId);
         for (Function &F : M) {
-            if (F.isDeclaration() || F.getName().starts_with("__llam_") ||
+            if (F.getName().starts_with("__llam_import."))
+                F.addFnAttr("llam.managed.build", BuildId);
+            if (F.isDeclaration() || F.getName().starts_with("__llam_") || sanitizerStartup(F) ||
                 F.getName() == "llam_managed_native_enter" || F.getName() == "llam_managed_native_leave") continue;
             // LLVM may choose fastcc for a nonescaping C helper before this
             // final IR pass. Normalize that private ABI and all of its direct
             // callers together; no native function-pointer contract is changed.
-            if (F.hasLocalLinkage() && F.getCallingConv() == CallingConv::Fast && !F.hasAddressTaken()) {
-                F.setCallingConv(CallingConv::C);
-                for (User *U : F.users()) {
-                    if (auto *Call = dyn_cast<CallBase>(U)) Call->setCallingConv(CallingConv::C);
-                }
-            }
+            normalizePrivateCallingConvention(F);
             Functions.push_back(&F);
             Effects[&F] = localEffects(F, Annotations, TLI);
         }
@@ -424,6 +649,12 @@ public:
             auto A = Annotations.find(Body);
             bool ExplicitLegacy = A != Annotations.end() &&
                 StringRef(A->second).contains("llam-legacy;");
+            bool Export = A != Annotations.end() &&
+                StringRef(A->second).contains("llam-managed-export;");
+            if (Export && (!crossImageTarget(M) || (E & (Unknown | Affine)) != 0U ||
+                Body->getLinkage() != GlobalValue::ExternalLinkage || !llam::scalarCABI(*Body))) {
+                report_fatal_error("LLAM cross-image exports require an externally visible portable C definition");
+            }
             if ((E & Unknown) != 0U && Required && !ExplicitLegacy) {
                 report_fatal_error(Twine("LLAM managed effect/ABI is unqualified: ") + Body->getName());
             }
@@ -489,6 +720,15 @@ public:
             Body->setUnnamedAddr(GlobalValue::UnnamedAddr::None);
             Body->addFnAttr(Attribute::NoInline);
             Body->addFnAttr("llam.managed.native", Name);
+            if (Export) {
+                std::string ExportName = managedExportName(*Native);
+                if (M.getNamedValue(ExportName) != nullptr) report_fatal_error("LLAM managed export name is reserved");
+                GlobalAlias *Alias = GlobalAlias::create(Body->getValueType(), Body->getAddressSpace(),
+                    GlobalValue::ExternalLinkage, ExportName, Body, &M);
+                Alias->setVisibility(GlobalValue::DefaultVisibility);
+                if (M.getTargetTriple().isOSWindows()) Alias->setDLLStorageClass(GlobalValue::DLLExportStorageClass);
+                appendToCompilerUsed(M, {Alias});
+            }
             Bodies[Native] = Body;
         }
         for (const auto &[Native, Body] : Bodies) {
@@ -536,6 +776,8 @@ public:
             for (CallInst *Call : ForeignCalls) {
                 Function *Target = Call->getCalledFunction();
                 unsigned Effect = declaredEffect(*Target, Annotations, TLI);
+                const bool Sanitizer = sanitizerCallback(*Target);
+                const bool FatalReport = Sanitizer && Target->getName().starts_with("__asan_report_");
                 Function *&Bridge = ForeignBridges[Target];
                 if (Bridge == nullptr) {
                     Bridge = Function::Create(Target->getFunctionType(), GlobalValue::InternalLinkage,
@@ -547,6 +789,7 @@ public:
                             Attribute::WillReturn, Attribute::Speculatable, Attribute::NoRecurse,
                             Attribute::MustProgress, Attribute::NoCallback}) Bridge->removeFnAttr(Kind);
                     Bridge->addFnAttr(Attribute::NoInline);
+                    if (FatalReport) Bridge->addFnAttr(Attribute::NoReturn);
                     Bridge->addFnAttr("llam.foreign.effect", std::to_string(Effect));
                     Bridge->addFnAttr("llam.managed.class", "0");
                     bool NativeDomain = llam::runtimeContract(*Target) == nullptr;
@@ -580,10 +823,19 @@ public:
                     Foreign->setCallingConv(Target->getCallingConv());
                     Foreign->setAttributes(Target->getAttributes());
                     Foreign->setTailCallKind(CallInst::TCK_NoTail);
-                    if (NativeDomain) EmitGuard(B, 1U);
-                    if (Bridge->getReturnType()->isVoidTy()) B.CreateRetVoid();
-                    else B.CreateRet(Foreign);
+                    if (FatalReport) Foreign->setDoesNotReturn();
+                    if (Bridge->doesNotReturn()) {
+                        B.CreateUnreachable();
+                    } else {
+                        if (NativeDomain) EmitGuard(B, 1U);
+                        if (Bridge->getReturnType()->isVoidTy()) B.CreateRetVoid();
+                        else B.CreateRet(Foreign);
+                    }
                 }
+                // LLVM 23's MIR reader cannot reload a serialized nomerge
+                // call. IR optimization has already preserved report sites.
+                if (Sanitizer) Call->removeFnAttr(Attribute::NoMerge);
+                if (FatalReport) Call->setDoesNotReturn();
                 Call->setCalledFunction(Bridge);
                 F->setMemoryEffects(MemoryEffects::unknown());
                 F->removeFnAttr(Attribute::NoSync);
@@ -704,8 +956,9 @@ extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
                 });
             PB.registerPipelineParsingCallback(
                 [](StringRef Name, ModulePassManager &PM, ArrayRef<PassBuilder::PipelineElement>) {
-                    if (Name != "llam-managed") return false;
-                    PM.addPass(ManagedPass());
+                    if (Name == "llam-managed-abi") PM.addPass(ManagedABIPass());
+                    else if (Name == "llam-managed") PM.addPass(ManagedPass());
+                    else return false;
                     return true;
                 });
         }};

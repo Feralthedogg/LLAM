@@ -83,6 +83,7 @@ typedef struct llam_async_signal_binding {
         uint64_t sp;
         uint64_t pstate;
         uint32_t first_record[2];
+        uint32_t second_record[2];
     } refusal;
     _Atomic(atomic_uint *) tail_observed[LLAM_ASYNC_SIGNAL_COMMAND_COUNT];
     _Atomic(atomic_uint *) tail_release[LLAM_ASYNC_SIGNAL_COMMAND_COUNT];

@@ -39,7 +39,8 @@ static bool entry(void *module, const char *name, llam_task_fn *out) {
 
 int main(int argc, char **argv) {
     bool affine = argc == 3 && strcmp(argv[2], "--affine") == 0;
-    if (argc != 2 && !affine) return 2;
+    bool migration = argc == 3 && strcmp(argv[2], "--migration") == 0;
+    if (argc != 2 && !affine && !migration) return 2;
     llam_runtime_t *runtime = NULL;
     void *module = NULL;
     llam_runtime_opts_t options;
@@ -48,8 +49,14 @@ int main(int argc, char **argv) {
     llam_task_fn cpu, first, observer;
     llam_task_t *tasks[3] = {0};
     llam_managed_cpu_workload_t work[2] = {
-        {.iterations = 60000000U, .seed = 11U}, {.iterations = 60000000U, .seed = 29U}
+        {.iterations = 60000000U, .seed = 11U, .await_observer = 1U},
+        {.iterations = 60000000U, .seed = 29U, .await_observer = 1U}
     };
+#if LLAM_SANITIZER_FIBERS
+    /* Instrumented memory accesses cross compiler-rt guards. Both tasks still
+     * wait for the no-yield observer, requiring the native capture path. */
+    for (unsigned i = 0U; i < 2U; ++i) work[i].iterations = 250000U;
+#endif
     llam_managed_cpu_observation_t observation = {.first = &work[0], .second = &work[1]};
     int result = 1;
     module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);
@@ -59,15 +66,20 @@ int main(int argc, char **argv) {
           entry(module, "managed_image_cpu_observer", &observer));
     CHECK(llam_runtime_opts_init(&options, sizeof(options)) == 0 &&
           llam_preempt_opts_init(&policy, sizeof(policy)) == 0);
-    options.deterministic = 1U;
-    options.preempt_mode = LLAM_PREEMPT_AUTO;
+    options.deterministic = migration ? 0U : 1U;
+    if (migration) options.worker_count = 2U;
+    options.preempt_mode = migration ? LLAM_PREEMPT_STRICT : LLAM_PREEMPT_AUTO;
     options.preempt_quantum_ns = 1000000U;
     policy.policy = LLAM_PREEMPT_POLICY_ASYNC_REQUIRED;
     policy.native_affine_capacity = 1U;
-    if (affine) {
+    if (affine || migration) {
         CHECK(llam_runtime_create_managed(&options, sizeof(options), &policy, sizeof(policy), &runtime) == 0);
     } else {
         CHECK(llam_runtime_create(&options, sizeof(options), &runtime) == 0);
+    }
+    if (migration) {
+        CHECK(runtime->portable_processor_count >= 2U);
+        llam_linux_test_require_peer_restore(runtime);
     }
     CHECK(dlclose(module) == 0);
     module = NULL;
@@ -84,16 +96,17 @@ int main(int argc, char **argv) {
         CHECK(pinned != NULL);
         uint64_t generations = atomic_load_explicit(&pinned->run_generation, memory_order_acquire);
         llam_task_end_public_op(pinned);
-        /* These compiler bodies contain no LLAM calls or polls. More than one
-         * dispatch proves this exact G was captured and actually restored. */
-        CHECK(generations > 1U);
+        /* With one P each busy G needs its own interrupt. With two Ps the
+         * peer-restore counter below proves the cross-worker execution. */
+        CHECK(migration || generations > 1U);
     }
     uint64_t captures = 0U, restores = 0U;
     for (unsigned i = 0U; i < runtime->active_shards; ++i) {
         captures += atomic_load_explicit(&runtime->shards[i].metrics.async_preempt_captures, memory_order_acquire);
         restores += atomic_load_explicit(&runtime->shards[i].metrics.async_preempt_resumes, memory_order_acquire);
     }
-    CHECK(captures >= 2U && captures == restores);
+    CHECK(captures >= (migration ? 1U : 2U) && captures == restores);
+    if (migration) CHECK(llam_linux_test_peer_restores(runtime) > 0U);
     for (unsigned i = 0U; i < 3U; ++i) CHECK(llam_join(tasks[i]) == 0);
     CHECK(llam_runtime_preempt_info_ex(runtime, &info, sizeof(info)) == 0 &&
           info.effective_policy == LLAM_PREEMPT_POLICY_ASYNC_REQUIRED &&
@@ -104,7 +117,8 @@ int main(int argc, char **argv) {
               atomic_load_explicit(&worker->async_preempt_state, memory_order_acquire) == 0U &&
               atomic_load_explicit(&worker->current_p, memory_order_acquire) == NULL);
     }
-    puts(affine ? "Linux managed affine C: actual ELF admission, TLS, exact per-G native redispatch and drain passed"
+    puts(migration ? "Linux x86-64 managed C: peer restoration and exact drain passed"
+        : affine ? "Linux managed affine C: actual ELF admission, TLS, exact per-G native redispatch and drain passed"
                 : "Linux managed C: actual ELF admission, poll-free C calls/arrays/atomics, per-G native redispatch and drain passed");
     result = 0;
 done:

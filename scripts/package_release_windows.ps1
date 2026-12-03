@@ -19,7 +19,8 @@ param(
     [string]$Configuration = "Release",
     [string]$Version = $env:LLAM_RELEASE_VERSION,
     [string]$LibraryVersion = $env:LLAM_VERSION,
-    [string]$AbiMajor = $env:LLAM_ABI_MAJOR
+    [string]$AbiMajor = $env:LLAM_ABI_MAJOR,
+    [string]$ManagedBuildDir
 )
 
 $ErrorActionPreference = "Stop"
@@ -86,11 +87,11 @@ public static class LlamWin32FileInfo {
 }
 
 if ([string]::IsNullOrWhiteSpace($Version)) {
-    $Version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v3.0.0" }
+    $Version = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "v3.0.1" }
 }
 $Version = $Version -replace '^v', ''
 if ([string]::IsNullOrWhiteSpace($LibraryVersion)) {
-    $LibraryVersion = "3.0.0"
+    $LibraryVersion = "3.0.1"
 }
 if ([string]::IsNullOrWhiteSpace($AbiMajor)) {
     $AbiMajor = "2"
@@ -329,6 +330,36 @@ Copy-Item -LiteralPath (Join-Path $Root "scripts\verify_windows.ps1") -Destinati
 Copy-Item -LiteralPath $BenchExe -Destination (Join-Path $Stage "bin")
 Copy-Item -LiteralPath @($StaticLib, $SharedImportLib) -Destination (Join-Path $Stage "lib")
 Copy-Item -LiteralPath $SharedDll -Destination (Join-Path $Stage "bin")
+
+$ManagedConfigDir = $ConfigDir
+if ($ManagedBuildDir) {
+    Assert-NoReparsePoints $ManagedBuildDir
+    $ManagedConfigDir = (Resolve-Path -LiteralPath $ManagedBuildDir).Path
+    Require-Input (Join-Path $ManagedConfigDir "llam_managed_pass.dll")
+    Require-Input (Join-Path $ManagedConfigDir "llam-managed-verify.exe")
+}
+$ManagedPlugin = Join-Path $ManagedConfigDir "llam_managed_pass.dll"
+if (Test-Path -LiteralPath $ManagedPlugin) {
+    $PluginDirectory = Join-Path $Stage "lib\llam"
+    $DriverDirectory = Join-Path $Stage "libexec\llam"
+    $Launcher = Join-Path $Root "tools\llam-managed-clang.cmd"
+    New-Item -ItemType Directory -Path $PluginDirectory, $DriverDirectory | Out-Null
+    foreach ($InputPath in @($ManagedPlugin, "$ManagedPlugin.llvm-version", $Launcher, "$Launcher.license")) {
+        Assert-NoReparsePoints $InputPath
+    }
+    Copy-Item -LiteralPath @($ManagedPlugin, "$ManagedPlugin.llvm-version") -Destination $PluginDirectory
+    Copy-Item -LiteralPath @($Launcher, "$Launcher.license") -Destination (Join-Path $Stage "bin")
+    $Verifier = Join-Path $ManagedConfigDir "llam-managed-verify.exe"
+    if (Test-Path -LiteralPath $Verifier) {
+        Assert-NoReparsePoints $Verifier
+        Copy-Item -LiteralPath $Verifier -Destination (Join-Path $Stage "bin")
+    }
+    foreach ($Name in @("managed_driver.py", "managed_verify.py", "managed_runtime_contracts.def")) {
+        $InputPath = Join-Path $Root "tools\preempt\$Name"
+        Assert-NoReparsePoints $InputPath
+        Copy-Item -LiteralPath $InputPath -Destination $DriverDirectory
+    }
+}
 
 $Pc = @'
 prefix=${pcfiledir}/../..

@@ -36,17 +36,17 @@ matrix is separate from the runtime/backend matrix above:
 
 | Native managed profile | Evidence and limits |
 | --- | --- |
-| macOS ARM64 | Ordinary compiler C, original-M/fresh-P restore, mixed compatibility lane, affine TLS destruction/refill, dynamic Ps and shutdown tested natively. |
-| Linux ARM64 | Native ARM64 Linux kernel/container execution; signal mailbox, LLPM2 ELF image admission, ordinary C and registered M/P tests. |
-| Linux x86-64 | Native Linux x86-64 CI covers signal frames, register/error/mask preservation, registered Ms/Ps, affine lifetime and dynamic P cases. Explicit two-P/one-CPU oversubscription tests are separate from hardware/performance qualification; wider ISA state still requires its native probe. |
-| Windows x86-64 / MinGW | Actual Windows 10 x64 tests cover LLPM2 PE admission, ordinary C, registered Ms/Ps, native FLS destruction/refill and shutdown. The LLVM 23.1.2 producer was cross-hosted; native Windows LLVM tooling installation and the MSVC asynchronous profile remain separate gates. Ordinary MSVC runtime/IOCP builds are covered by native Windows CI. |
-| macOS x86-64 | The ordinary Intel runtime passes native CI. The experimental Mach asynchronous adapter requires explicit enablement and is not qualified by that CI; Rosetta is rejected as a native profile. |
+| macOS ARM64 | Native tests cover ordinary compiler C, peer M restoration with a fresh P, mixed compatibility, affine TLS destruction and refill, dynamic Ps and shutdown. |
+| Linux ARM64 | Native tests cover signal mailboxes, LLPM2 ELF image admission, ordinary C and peer M restoration with compatible CPU state. |
+| Linux x86-64 | Native CI covers signal frames, register and signal-mask preservation, alternate stacks on peer M restoration, affine lifetime and dynamic Ps. Wider ISA state requires the native probe. |
+| Windows x86-64 | Native Windows CI builds the managed producer with MSYS2 UCRT64 LLVM. MinGW and Visual Studio runtimes admit sealed PE images and interrupt poll-free tasks. The shared SDK test exercises peer M restoration with the receiver's CET state preserved. Registered workers, affine FLS cleanup and shutdown have separate tests. |
+| macOS x86-64 | Native Intel CI admits compiler-generated Mach-O, interrupts poll-free tasks, and verifies exact results and drain after peer M restoration. The worker probe requires native Intel hardware with supported FP, AVX and mitigation state. |
 
-Qualified Linux, macOS ARM64 and MinGW builds compile the native backend by
-default. `LLAM_EXPERIMENTAL_ASYNC_PREEMPT=OFF` disables it; explicit `ON` also
-builds the experimental Intel macOS adapter. Compilation is not a
-successful runtime probe or a release/performance qualification. Unknown ISA,
-mitigation, TLS, signal or context state is refused before capture.
+Linux x86-64 and ARM64, macOS Intel and ARM64, and Windows x86-64 builds with
+MinGW or Visual Studio include
+the native backend by default. `LLAM_EXPERIMENTAL_ASYNC_PREEMPT=OFF` disables
+it. Each runtime still probes its native workers. Unknown ISA, mitigation,
+TLS, signal or context state is refused before capture.
 
 ARM64 native CI uses macOS 26 and its SDK so the Mach SME state query is
 available. Older SDKs that omit `ARM_SME_STATE`, or hosts whose extended state
@@ -55,13 +55,13 @@ constructors retain their boundary/safepoint behavior on those hosts; default
 constructors refuse the unsupported profile.
 
 Mach capture retains the native thread's SSBS policy bit; a restore refuses a
-policy change before mutating the thread. Linux ARM64 accepts an exact inactive,
-non-streaming SVE header and retains its vector length, while live SVE, SME and
-unknown records remain outside the FPSIMD profile. Linux x86-64 retains PKRU in
-the full kernel XSAVE payload only while the original M's protection-key policy
-matches its startup baseline. Callbacks, signal handlers and other code must not
-change those native policies while continuations are saved; these profiles do
-not virtualize a separate mitigation or protection-key policy for each task.
+policy change before mutating the thread. Linux ARM64 preserves FPSIMD and the
+complete inline, non-streaming SVE payload when present. The fresh frame must
+have the same vector length. Records outside the inline frame, streaming SVE,
+SME, and unknown records continue to defer capture. Linux x86-64 retains PKRU
+in the full kernel XSAVE payload when capture matches the startup baseline.
+A peer must share that baseline. Callbacks, signal handlers and other code
+must preserve the native policies while continuations are saved.
 
 Linux x86-64 checks the kernel's shadow-stack status on each native worker.
 Compiler CET instrumentation alone does not imply that shadow stacks are active;
@@ -69,18 +69,19 @@ an active or unknown protection status is refused without disabling protection.
 
 The default constructors require a qualified asynchronous profile and reject
 unsupported profiles. Explicit `*_compat` constructors retain boundary/safepoint
-preemption. Intel macOS and MSVC builds compile no native backend by default, so
-`llam_runtime_create()` and `llam_runtime_init()` fail with `ENOTSUP` there; use the
-`*_compat` constructors on those builds. The expert Windows
+preemption. The expert Windows
 caller-certified-range API remains available with its separate process-wide
 fail-fast acknowledgement; it does not qualify arbitrary C or JIT mappings.
 See the [managed C guide](../guides/managed-c.md) and
 [build guide](build.md) for the distinct contracts and verification commands.
 
-Linux ThreadSanitizer builds reject native asynchronous preparation with
-`ENOTSUP` before user dispatch: TSan may deliver a copied signal context after
-the kernel has already returned. Use a `*_compat` constructor for race
-diagnostics. Ordinary and ASan/UBSan builds retain native asynchronous tests.
+Clang ASan and TSan use compiler-rt's fiber interfaces on qualified Linux and
+macOS profiles. Build LLAM and the application with the same sanitizer. On
+Linux, LLAM registers its reserved preemption signal through libc to retain
+the kernel signal frame. Application signal handlers retain the sanitizer's
+ordinary interception. A build without the fiber API or the required native
+worker profile refuses asynchronous admission. See the managed C guide for
+the instrumented producer and cooperative diagnostic options.
 
 ## BSD retirement
 

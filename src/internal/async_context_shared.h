@@ -39,6 +39,9 @@ typedef struct llam_async_native_ops {
     bool signal_mailbox; /* Separate signal frontend, never suspend emulation. */
     /* Read-only return witness: no restorable snapshot or ISA admission. */
     int (*observe_sp)(void *binding, uintptr_t *sp);
+    /* Must use only the immutable snapshot payload and do no native I/O. */
+    uint64_t (*migration_profile)(const void *context);
+    int (*restore_peer)(void *binding, const void *context);
 } llam_async_native_ops_t;
 
 extern const llam_async_native_ops_t g_llam_darwin_async_ops;
@@ -47,6 +50,7 @@ typedef struct llam_async_shared_stats {
     uint64_t requests;
     uint64_t captures;
     uint64_t restores;
+    uint64_t cross_worker_restores;
     uint64_t witnesses;
     uint64_t retire_depth;
     uint64_t finalizer_depth;
@@ -63,7 +67,8 @@ typedef struct llam_async_shared_stats {
  * Acknowledgement covers hosting-process fail-fast on ambiguous native state.
  * Call before spawning tasks, without concurrent config/spawn/run operations.
  * Legacy integration remains deterministic one-primary. Registered execution
- * prepares every selected M and retains each full continuation on its origin. */
+ * prepares every selected M. ARM64 adapters can transfer a drained portable
+ * continuation to a peer with a compatible native profile. */
 /* Signal profile additionally reserves one RT signal, requires static-TLS module
  * availability, and forbids G changes to native TLS base, vector length or the
  * owned alternate stack. Keep the reserved signal unblocked in qualified code;
@@ -88,6 +93,9 @@ void llam_async_shared_task_destroy(llam_task_t *task);
 bool llam_async_shared_task_quiescent(const llam_task_t *task);
 void llam_async_shared_switch_scheduler_to_task(llam_ctx_t *scheduler,
                                                  llam_task_t *task, int scheduler_errno);
+#if LLAM_ASYNC_CONTEXT_SIGNAL
+void llam_async_shared_rebind_scheduler_run(llam_worker_t *worker);
+#endif
 #if LLAM_PLATFORM_DARWIN
 int llam_async_shared_block_native_signals(llam_worker_t *worker, sigset_t *previous);
 void llam_async_shared_rearm_native_signals(llam_worker_t *worker);
@@ -133,6 +141,9 @@ size_t llam_async_shared_profile_events(const llam_runtime_t *runtime,
 #endif
 #if defined(LLAM_ENABLE_TEST_HOOKS)
 int llam_async_shared_test_capture_admission(llam_task_t *task);
+#if LLAM_ASYNC_CONTEXT_MIGRATION
+void llam_async_shared_test_require_peer_restore(llam_runtime_t *runtime);
+#endif
 enum {
     LLAM_ASYNC_SHARED_TEST_CAPTURE_RETURN = 0,
     LLAM_ASYNC_SHARED_TEST_READY_HANDOFF,

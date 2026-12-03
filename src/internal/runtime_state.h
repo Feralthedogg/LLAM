@@ -98,7 +98,7 @@ static inline void llam_task_io_handoff_end(unsigned *depth) {
 } while (0)
 
 /* Implemented by the scheduler lease owner; used by private ticket checks. */
-bool llam_worker_binding_live(const llam_worker_t *worker, uint64_t incarnation);
+LLAM_NO_FIBER_SANITIZER bool llam_worker_binding_live(const llam_worker_t *worker, uint64_t incarnation);
 llam_task_t *llam_worker_load_active_g(const llam_worker_t *worker);
 
 /**
@@ -312,7 +312,7 @@ static inline bool llam_worker_can_own_processor(const llam_worker_t *worker,
  * borrow any P in their runtime; immutable registry membership is checked before
  * reading current_p. This observation is not an ownership ticket.
  */
-static inline bool llam_worker_matches_shard(const llam_worker_t *worker,
+static inline LLAM_NO_FIBER_SANITIZER bool llam_worker_matches_shard(const llam_worker_t *worker,
                                              const llam_shard_t *shard) {
     if (worker == NULL || shard == NULL) {
         return false;

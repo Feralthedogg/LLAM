@@ -164,6 +164,24 @@ static void llam_restore_fd_flags_preserve_errno(llam_fd_t fd, bool restore_flag
     errno = saved_errno;
 }
 
+static int llam_blocking_fd_nonblocking(llam_fd_t fd, int *saved_flags, bool *restore_flags) {
+#if LLAM_RUNTIME_BACKEND_KQUEUE
+    /* Darwin scopes mode changes inside each syscall attempt. */
+    (void)fd;
+    (void)saved_flags;
+    (void)restore_flags;
+#else
+    *saved_flags = fcntl(fd, F_GETFL, 0);
+    if (*saved_flags >= 0 && (*saved_flags & O_NONBLOCK) == 0) {
+        if (fcntl(fd, F_SETFL, *saved_flags | O_NONBLOCK) != 0) {
+            return -1;
+        }
+        *restore_flags = true;
+    }
+#endif
+    return 0;
+}
+
 /**
  * @brief Blocking-worker fallback for read/recv-style operations.
  *
@@ -184,13 +202,9 @@ void *llam_blocking_read_impl(void *arg) {
         return NULL;
     }
 
-    saved_flags = fcntl(req->fd, F_GETFL, 0);
-    if (saved_flags >= 0 && (saved_flags & O_NONBLOCK) == 0) {
-        if (fcntl(req->fd, F_SETFL, saved_flags | O_NONBLOCK) != 0) {
-            req->result = -1;
-            return req;
-        }
-        restore_flags = true;
+    if (llam_blocking_fd_nonblocking(req->fd, &saved_flags, &restore_flags) != 0) {
+        req->result = -1;
+        return req;
     }
 
     for (;;) {
@@ -215,8 +229,12 @@ void *llam_blocking_read_impl(void *arg) {
                 poll_ms = (int)((remaining_ns + 999999ULL) / 1000000ULL);
             }
         }
+#if LLAM_RUNTIME_BACKEND_KQUEUE
+        req->result = llam_darwin_io_attempt(req);
+#else
         req->result = req->use_recv_op ? llam_platform_recv_fd(req->fd, req->buf, req->count, req->recv_flags) :
                                          llam_platform_read_fd(req->fd, req->buf, req->count);
+#endif
         if (req->result >= 0) {
             break;
         }
@@ -532,13 +550,9 @@ void *llam_blocking_write_impl(void *arg) {
         return NULL;
     }
 
-    saved_flags = fcntl(req->fd, F_GETFL, 0);
-    if (saved_flags >= 0 && (saved_flags & O_NONBLOCK) == 0) {
-        if (fcntl(req->fd, F_SETFL, saved_flags | O_NONBLOCK) != 0) {
-            req->result = -1;
-            return req;
-        }
-        restore_flags = true;
+    if (llam_blocking_fd_nonblocking(req->fd, &saved_flags, &restore_flags) != 0) {
+        req->result = -1;
+        return req;
     }
 
     for (;;) {
@@ -546,7 +560,11 @@ void *llam_blocking_write_impl(void *arg) {
             llam_blocking_req_set_cancelled(req);
             break;
         }
+#if LLAM_RUNTIME_BACKEND_KQUEUE
+        req->result = llam_darwin_io_attempt(req);
+#else
         req->result = llam_platform_write_fd(req->fd, req->buf, req->count);
+#endif
         if (req->result >= 0) {
             break;
         }
@@ -582,10 +600,10 @@ void *llam_blocking_accept_impl(void *arg) {
         return NULL;
     }
 
-    saved_flags = fcntl(req->fd, F_GETFL, 0);
-    if (saved_flags >= 0 && (saved_flags & O_NONBLOCK) == 0 &&
-        fcntl(req->fd, F_SETFL, saved_flags | O_NONBLOCK) == 0) {
-        restore_flags = true;
+    if (llam_blocking_fd_nonblocking(req->fd, &saved_flags, &restore_flags) != 0) {
+        req->fd_result = LLAM_INVALID_FD;
+        req->result = -1;
+        return req;
     }
 
     for (;;) {
@@ -594,7 +612,11 @@ void *llam_blocking_accept_impl(void *arg) {
             break;
         }
         {
+#if LLAM_RUNTIME_BACKEND_KQUEUE
+            llam_fd_t accepted = (llam_fd_t)llam_darwin_io_attempt(req);
+#else
             llam_fd_t accepted = llam_platform_accept_fd(req->fd, req->addr, req->addrlen);
+#endif
 
             req->fd_result = accepted;
             req->result = LLAM_FD_IS_INVALID(accepted) ? -1 : (ssize_t)accepted;
@@ -639,13 +661,9 @@ void *llam_blocking_connect_impl(void *arg) {
         return NULL;
     }
 
-    saved_flags = fcntl(req->fd, F_GETFL, 0);
-    if (saved_flags >= 0 && (saved_flags & O_NONBLOCK) == 0) {
-        if (fcntl(req->fd, F_SETFL, saved_flags | O_NONBLOCK) != 0) {
-            req->result = -1;
-            return req;
-        }
-        restore_flags = true;
+    if (llam_blocking_fd_nonblocking(req->fd, &saved_flags, &restore_flags) != 0) {
+        req->result = -1;
+        return req;
     }
 
     for (;;) {
@@ -654,7 +672,12 @@ void *llam_blocking_connect_impl(void *arg) {
             break;
         }
         if (!wait_ready) {
-            if (llam_platform_connect_fd(req->fd, req->addr, req->addr_len) == 0) {
+#if LLAM_RUNTIME_BACKEND_KQUEUE
+            int result = (int)llam_darwin_io_attempt(req);
+#else
+            int result = llam_platform_connect_fd(req->fd, req->addr, req->addr_len);
+#endif
+            if (result == 0) {
                 req->result = 0;
                 break;
             }

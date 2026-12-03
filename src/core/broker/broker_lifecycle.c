@@ -52,9 +52,6 @@ static void llam_broker_clear_session_state(llam_broker_t *broker) {
 void llam_broker_destroy(llam_broker_t *broker) {
     llam_runtime_t *runtime;
 
-    if (broker == NULL || !broker->lock_initialized) {
-        return;
-    }
     if (llam_broker_lock(broker) != 0) {
         return;
     }
@@ -73,7 +70,7 @@ void llam_broker_destroy(llam_broker_t *broker) {
             return;
         }
         broker->destroy_waiters += 1U;
-        while (broker->initialized && broker->idle_cond_initialized) {
+        while (broker->destroying && broker->initialized) {
             (void)pthread_cond_wait(&broker->idle_cond, &broker->lock);
         }
         broker->destroy_waiters -= 1U;
@@ -125,6 +122,7 @@ void llam_broker_destroy(llam_broker_t *broker) {
     }
     broker->destroying = false;
     llam_broker_unlock(broker);
+    llam_broker_close_lock(broker);
 
     llam_broker_clear_buffers(broker);
     llam_broker_clear_descriptors(broker);
@@ -140,13 +138,5 @@ void llam_broker_destroy(llam_broker_t *broker) {
     broker->next_task_id = 0U;
     if (runtime != NULL) {
         llam_runtime_destroy(runtime);
-    }
-    if (broker->idle_cond_initialized) {
-        (void)pthread_cond_destroy(&broker->idle_cond);
-        broker->idle_cond_initialized = false;
-    }
-    if (broker->lock_initialized) {
-        (void)pthread_mutex_destroy(&broker->lock);
-        broker->lock_initialized = false;
     }
 }

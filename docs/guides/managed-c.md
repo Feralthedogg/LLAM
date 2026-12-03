@@ -29,8 +29,9 @@ native C callbacks that need the former boundary/safepoint contract. The
 caller-sized singleton form is `llam_runtime_init_compat_ex()`. These explicit
 compatibility runtimes retain the `AUTO`/`STRICT` cooperative request policies.
 
-Standard release archives provide the runtime SDK. They do not bundle this managed
-producer or LLVM.
+Release workflows package the managed producer and native verifier alongside
+the runtime SDK on qualified targets. Install the matching LLVM tools
+separately.
 
 The managed compiler emits LLPM2 records after instruction selection and
 validates the final linked image. The runtime discovers these records, checks
@@ -63,9 +64,8 @@ unloading task libraries.
 
 Installing the standard runtime SDK and linking with a normal compiler does not
 perform these compiler steps. Build the matching managed producer as described
-below. Consult the [profile matrix](../start/platforms.md): ordinary MSVC and Intel
-macOS builds have no native asynchronous backend by default, even when LLAM is
-loaded as a shared library.
+below. The [profile matrix](../start/platforms.md) lists the native worker probes
+for each backend.
 
 Use `llam_runtime_preempt_info_ex()` from host code to inspect requested/effective
 policy, the reason, and `RUNNING`/`COMMITTED` state. A pending startup probe is not an
@@ -74,7 +74,9 @@ is the next [LLVM frontend integration milestone](../project/roadmap.md#llvm-fro
 
 ## Build and link
 
-The managed producer requires LLVM **23.1.2**. Build the runtime and its matching
+The managed producer requires LLVM **23.1.2 or a later 23.1 patch release**.
+The installed producer records the LLVM version it was built against. The
+driver uses tools that match that version. Build the runtime and its matching
 compiler plugin together; see the [build guide](../start/build.md) for platform
 dependencies. A local SDK prefix can be prepared with:
 
@@ -106,9 +108,63 @@ sdk/bin/llam-clang host.o tasks.o \
 | `auto` | `llam-clang`, `llam-managed-clang` | Leaves functions with unknown effects in the legacy class. |
 | `off` | `llam-clang` only | Runs the native compiler. `llam-managed-clang` exits with status 2. |
 
-Both managed modes require the matching plugin and final-image verifier; a missing
-tool is an error. LTO, sanitizer instrumentation, section rewriting and link folding
-are outside this compiler profile and are rejected.
+Both managed modes require the matching plugin and final-image verifier. With
+`-flto=full`, the driver combines the C inputs and standalone LLVM bitcode
+objects, optimizes the combined module, then qualifies and seals the generated
+machine code. On Mach-O and ELF, `-flto=thin` uses an LLD matching the LLVM
+plugin to resolve symbols and optimize each bitcode module. Compile separate
+objects with the same LTO flag used at link time. The driver also accepts `--llam-isel=fast` and
+`--llam-isel=global` on targets where LLVM supports those selectors. LLVM can
+fall back to SelectionDAG for functions its GlobalISel backend cannot lower.
+All selectors use the same final-machine and image checks. UBSan can use
+`-fsanitize=undefined -fsanitize-trap=undefined` on AArch64 and x86_64.
+On Linux and macOS, a matching compiler-rt also provides a fatal diagnostic
+with `-fsanitize=undefined -fsanitize-minimal-runtime -fno-sanitize-recover=all`.
+Use the same flags when compiling and linking separate objects. The diagnostic
+executes under a native guard and terminates the process.
+UBSan traps are excluded from capture. LLD's `-Wl,--icf=safe` can fold native
+code outside managed extents. The final check rejects any overlap of managed
+witnesses. Section rewriting and unrestricted folding require additional
+profiles.
+
+On a qualified Linux or macOS host, build LLAM with Clang and pass
+`-fsanitize=address` or `-fsanitize=thread` to CMake through `CMAKE_C_FLAGS`.
+Use the matching flag with `llam-managed-clang` to compile task code and link
+the application against that instrumented runtime. Keep the default
+`LLAM_PREEMPT_POLICY_ASYNC_REQUIRED` policy for asynchronous execution. The
+producer qualifies instrumented code, and the runtime records sanitizer fiber
+switches outside the suspended-thread and signal-handler paths.
+
+The C producer qualifies ASan and TSan per translation unit. Build these
+profiles without C driver LTO. Cooperative diagnostic builds still work with
+the native Clang frontend and `LLAM_PREEMPT_POLICY_COOPERATIVE`.
+See [Platform support](../start/platforms.md).
+
+For separate linking pipelines, `llam-managed-verify --seal-and-verify IMAGE`
+combines sealing, macOS ad hoc signing and verification. The native verifier
+uses LLVM's in-process decoder and the runtime's LLPM parser. It checks the
+final executable mappings, exact call targets and guard control flow for ELF,
+Mach-O and PE. The existing `managed_verify.py` command uses the native verifier
+from the installed SDK when available.
+
+`llam-managed-verify --verify-object OBJECT` checks relocatable ELF, Mach-O
+and COFF objects before link. Its JSON report includes the object SHA-256
+and the unresolved symbol count. This stage checks metadata relocations
+and decoded continuations. The final verifier checks resolved calls and
+loader-bound guards and grants the image seal. The installed managed driver
+checks generated objects and the linked image automatically.
+
+The Linux x86_64, Linux AArch64, and macOS release jobs build and qualify the
+managed producer before adding it to the SDK. The Intel macOS job builds LLVM
+23.1.2 with its shared LLVM library from the pinned upstream sources. Use that
+shared-library build of LLVM with the Intel producer. Local POSIX release
+packaging reads `build-managed/llam_managed_pass.so` or the explicit
+`LLAM_MANAGED_PLUGIN_PATH`.
+The Windows release pairs the Visual Studio runtime with the producer and
+verifier built against MSYS2 UCRT64 LLVM 23.1. Put that matching toolchain on
+`PATH` for the DLL dependencies. The integration workflow exercises sealed PE
+admission through the ordinary constructor in both Visual Studio and MinGW
+runtime builds.
 
 ## Required compiler and SDK CI
 
@@ -220,13 +276,21 @@ retain the owned mask until their dedicated OS thread exits.
 Calls between translation units in the same final image can use
 `LLAM_MANAGED_TARGET(function_name)(arguments)`. The target must have a matching
 managed definition in that image. Unknown dynamic function pointers, escaping
-markers and unresolved cross-image managed targets are rejected in `required`
-mode. Statically bounded local target sets are checked before lowering to direct
-calls.
+markers and unresolved targets are rejected in `required` mode. Statically
+bounded local target sets are checked before lowering to direct calls.
+
+On ELF, Mach-O and Windows x64, annotate a portable C definition with
+`LLAM_MANAGED_EXPORT` and call its declaration with
+`LLAM_MANAGED_IMPORT(function_name)(arguments)`. Seal both images. On Windows,
+link the caller against the provider's import library with eager loading. The
+caller's verified bridge uses the loader's immutable binding to the managed
+body. The runtime checks the exact entry, calling ABI and portable class
+against its pinned image catalog before starting the run. A missing provider
+or mismatched type returns `EXDEV` before dispatch.
 
 | Execution class | Placement and native effects |
 | --- | --- |
-| `PORTABLE` | Shared managed workers; complete asynchronous snapshots restore on their original M with a fresh P lease. |
+| `PORTABLE` | Shared managed workers. Linux, macOS and Windows may restore an unpinned snapshot on an idle peer with compatible native state. Each restore acquires a fresh P lease. |
 | `NATIVE_AFFINE` | A dedicated OS thread preserves native TLS and thread identity through native thread exit. |
 | `LEGACY` | Compatibility execution; rejected by `ASYNC_REQUIRED`. |
 
@@ -256,7 +320,8 @@ instead leaves that function in the legacy class.
 | API group | Host thread | Compatibility task | Qualified function |
 | --- | --- | --- | --- |
 | Spawn and join, sync, channels, timers, cancellation, byte I/O, owned buffers, DNS, object constructors, stop requests, `llam_runtime_get_resources_ex`, `llam_call_blocking_result`, `llam_now_ns`, `llam_wait_opts_init`, `llam_io_buffer_opts_init` | Per API; see [Threading](../reference/abi/threading.md) | Yes | Yes |
-| Signal sets, `llam_task_local_set_owned` | Signal sets only | Yes | Yes; the function becomes `NATIVE_AFFINE` |
+| Signal sets | Yes | Yes | Yes; the function becomes `NATIVE_AFFINE` |
+| `llam_task_local_set_owned` | `ENOTSUP` | Yes | Yes; a portable task's cleanup must work on any scheduler worker |
 | `llam_call_native_affine_result` | `ENOTSUP` | `ENOTSUP` | Yes; the function becomes `NATIVE_AFFINE` |
 | `llam_poll_fd`, `llam_poll_handle` | Yes | Yes | Rejected: narrow integer ABI |
 | `llam_enter_blocking`, `llam_leave_blocking` | No-op | Yes | Rejected |

@@ -64,6 +64,7 @@ bool llam_managed_image_guard_matches(const llam_managed_image_t *image,
                                        uintptr_t actual, uintptr_t expected, unsigned guard_index);
 bool llam_managed_image_import_matches(const llam_managed_image_t *image,
                                         uintptr_t actual, uintptr_t expected, const char *symbol_name);
+bool llam_managed_image_read_managed_import(const llam_managed_image_t *image, uintptr_t slot, uintptr_t *target);
 bool llam_managed_image_same_provider(uintptr_t first, uintptr_t second);
 int llam_managed_image_discover(int (*visitor)(const void *, void *), void *opaque);
 

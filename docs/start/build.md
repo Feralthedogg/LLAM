@@ -12,8 +12,8 @@ release.
 - Linux: liburing development headers
 - macOS: Xcode command-line tools
 - Windows: MSVC/MASM or MinGW through CMake
-- Task code for the default constructors: LLVM 23.1.2 development files for
-  `LLAM_MANAGED_TOOLING=required`
+- Task code for the default constructors: LLVM 23.1.2 or a later 23.1 patch
+  release, with matching development files for `LLAM_MANAGED_TOOLING=required`
 - Optional Linux x86-64 compiler metadata tooling: LLVM development files, a
   same-major clang, Bash, and `objcopy` for `LLAM_PREEMPT_TOOLING=required`
 
@@ -86,12 +86,12 @@ cmake --install build --prefix "$HOME/.local"
 ## Build compiler-qualified C
 
 For compiler-qualified C, use the [managed runtime build and SDK
-workflow](../guides/managed-c.md). Qualified MinGW x64, Linux x64/ARM64
-and macOS ARM64 builds compile native async support by default. The managed
-and ordinary constructors default to `ASYNC_REQUIRED`; explicitly named
-`*_compat` constructors provide the former boundary/safepoint behavior and run plain C
-without this toolchain. MSVC and Intel macOS profile limits are listed in
-[platform support](platforms.md).
+workflow](../guides/managed-c.md). Linux and macOS x86_64/ARM64 builds and
+Windows x86_64 builds with MinGW or MSVC enable native async support by
+default. The managed and ordinary constructors require a qualified
+`ASYNC_REQUIRED` profile. Explicit `*_compat` constructors run plain C
+with boundary/safepoint preemption. See [platform support](platforms.md)
+for the worker probe and target limits.
 
 ## Build on Windows
 
@@ -104,7 +104,7 @@ cmake --build build-windows
 ctest --test-dir build-windows --output-on-failure
 ```
 
-For the experimental Win64/MinGW async-preemption qualification,
+For the separate Win64 caller-certified range API and scheduler diagnostics,
 configure with `-DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON` and
 `-DLLAM_WINDOWS_ASYNC_SCHEDULER_ORACLE=ON`, then run the
 `test_windows_async_public_*`, `test_windows_async_config_*`,

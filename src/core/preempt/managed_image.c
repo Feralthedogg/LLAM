@@ -144,6 +144,12 @@ bool llam_managed_image_import_matches(const llam_managed_image_t *image,
     return symbol_name != NULL && actual == expected;
 }
 
+bool llam_managed_image_read_managed_import(const llam_managed_image_t *image, uintptr_t slot, uintptr_t *target) {
+    if (!llam_managed_image_readonly(image, slot, sizeof(*target))) return false;
+    memcpy(target, (const void *)slot, sizeof(*target));
+    return true;
+}
+
 bool llam_managed_image_same_provider(uintptr_t first, uintptr_t second) {
     Dl_info a, b;
     return first != 0U && second != 0U && dladdr((const void *)first, &a) != 0 &&
@@ -154,10 +160,12 @@ bool llam_managed_image_same_provider(uintptr_t first, uintptr_t second) {
 static bool runtime_import(uint64_t contract_id, uintptr_t *address, const char **symbol_name) {
     void (*function)(void) = NULL;
     switch (contract_id) {
+#define LLAM_RUNTIME_EMIT_PREVIOUS_CONTRACTS
 #define LLAM_RUNTIME_CONTRACT(id, name, signature, effect) \
     case id: function = (void (*)(void))name; *symbol_name = #name; break;
 #include "managed_runtime_contracts.def"
 #undef LLAM_RUNTIME_CONTRACT
+#undef LLAM_RUNTIME_EMIT_PREVIOUS_CONTRACTS
     default: return false;
     }
     _Static_assert(sizeof(function) == sizeof(*address), "runtime import function-pointer ABI");
@@ -169,6 +177,8 @@ static bool validate_runtime_import(const llam_managed_image_t *image, const lla
                                       const uintptr_t expected_guards[2]) {
     if ((call->flags & LLAM_LLPM2_CALL_RUNTIME_BODY) == 0U) return true;
     if (!llam_managed_image_readonly(image, call->native_target, sizeof(uintptr_t))) return false;
+    if (call->effect == LLAM_LLPM2_EFFECT_MANAGED && call->contract_id == 0U)
+        return true; /* The complete pinned catalog validates the relocated target. */
     uintptr_t expected = 0U, actual = 0U;
     const char *name = NULL;
     if (!runtime_import(call->contract_id, &expected, &name) ||
