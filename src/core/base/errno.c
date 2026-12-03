@@ -182,6 +182,11 @@ LLAM_NO_FIBER_SANITIZER void llam_sanitizer_async_arrival(llam_task_t *task) {
 #elif LLAM_TSAN_FIBERS
 static _Thread_local void *g_tsan_scheduler_fiber;
 
+static LLAM_NO_FIBER_SANITIZER void llam_tsan_return_to_scheduler(void) {
+    if (__tsan_get_current_fiber() != g_tsan_scheduler_fiber)
+        __tsan_switch_to_fiber(g_tsan_scheduler_fiber, 0U);
+}
+
 static LLAM_NO_FIBER_SANITIZER void llam_tsan_fiber_switch(llam_task_t *current, llam_task_t *next) {
     if (current == NULL) g_tsan_scheduler_fiber = __tsan_get_current_fiber();
     if (next != NULL && next->tsan_fiber == NULL) next->tsan_fiber = __tsan_create_fiber(0U);
@@ -195,6 +200,10 @@ static LLAM_NO_FIBER_SANITIZER void llam_sanitizer_fiber_switch(llam_ctx_t *from
                                                                llam_task_t *current, llam_task_t *next) {
     llam_tsan_fiber_switch(current, next);
     llam_ctx_switch(from, to);
+    /* An initial dispatch can return through the x86-64 capture trampoline
+     * without a cooperative switch. Restore M's logical fiber at this seam
+     * before any instrumented scheduler frame reads or reclaims the task. */
+    if (current == NULL) llam_tsan_return_to_scheduler();
 }
 
 LLAM_NO_FIBER_SANITIZER void llam_sanitizer_async_dispatch(llam_task_t *task, bool restore) {
@@ -203,14 +212,15 @@ LLAM_NO_FIBER_SANITIZER void llam_sanitizer_async_dispatch(llam_task_t *task, bo
 }
 
 LLAM_NO_FIBER_SANITIZER void llam_sanitizer_async_arrival(llam_task_t *task) {
-    if (llam_sanitizer_fiber_task(task) && __tsan_get_current_fiber() != g_tsan_scheduler_fiber)
-        llam_tsan_fiber_switch(task, NULL);
+    if (task->tsan_fiber != NULL) llam_tsan_return_to_scheduler();
 }
 
 void llam_tsan_fiber_reclaim(llam_task_t *task) {
-    if (task->tsan_fiber == NULL) return;
-    __tsan_destroy_fiber(task->tsan_fiber);
+    void *fiber = task->tsan_fiber;
+    if (fiber == NULL) return;
+    if (__tsan_get_current_fiber() == fiber) abort();
     task->tsan_fiber = NULL;
+    __tsan_destroy_fiber(fiber);
 }
 #endif
 
