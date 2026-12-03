@@ -174,7 +174,7 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "LDPSW(i|pre|post)|"
         "(LD1|ST1)i(8|16|32|64)(_POST)?|"
         "(LDAR|STLR)(B|H|W|X)|(LDADD|LDCLR|LDEOR|LDSET|SWP|CAS)(A|L|AL)?[BHWX]|"
-        "ADR|ADRP|B|Bcc|CB(NZ|Z)[WX]|TB(NZ|Z)[WX]|HINT|XPACI|"
+        "ADR|ADRP|B|Bcc|CB(NZ|Z)[WX]|TB(NZ|Z)[WX]|HINT|XPACI|XPACLRI|"
         "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN|FMAXNM|FMINNM|FNMUL)[SD]rr|"
         "(FABS|FNEG|FSQRT)[SD]r|FMOV[SD](r|i|0)|FMOV[WX][SD]r|FMOV[SD][WX]r|"
         "(FCMP|FCMPE)[SD](rr|ri)|(FCCMP|FCCMPE)[SD]rr|FCSEL[SD]rrr|FCVT[SD][SD]r|"

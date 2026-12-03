@@ -271,6 +271,10 @@ StringRef asanContract(StringRef Name) {
     if (Name == "handle_no_return") return "v";
     if (Name == "memset") return "ppiq";
     if (Name == "memcpy" || Name == "memmove") return "pppq";
+    if (Name.consume_front("set_shadow_"))
+        return StringSwitch<StringRef>(Name)
+            .Cases({"00", "01", "02", "03", "04", "05", "06", "07", "f1", "f2", "f3", "f5", "f8"}, "vqq")
+            .Default("");
     if (Name.consume_front("stack_malloc_always_") || Name.consume_front("stack_malloc_"))
         return StringSwitch<StringRef>(Name).Cases({"0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"}, "qq").Default("");
     if (Name.consume_front("stack_free_"))

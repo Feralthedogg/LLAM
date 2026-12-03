@@ -171,7 +171,7 @@ Decoder::Decoder(const Image &image) : arm(image.arch == LLAM_PREEMPT_METADATA_A
     MCTargetOptions options;
     registers.reset(target->createMCRegInfo(triple));
     assembly.reset(target->createMCAsmInfo(*registers, triple, options));
-    const StringRef features = !arm ? "" : abi == LLAM_LLPM2_ABI_DARWIN ? "+lse,+pauth" : "+lse";
+    const StringRef features = arm ? "+lse,+pauth" : "";
     subtarget.reset(target->createMCSubtargetInfo(triple, "", features));
     opcodes.reset(target->createMCInstrInfo());
     analysis.reset(target->createMCInstrAnalysis(opcodes.get()));

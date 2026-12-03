@@ -656,7 +656,7 @@ ARM_SAFE = re.compile(
     r"ldr|ldrb|ldrh|ldrsb|ldrsh|ldrsw|ldur|ldurb|ldurh|ldursb|ldursh|ldursw|"
     r"str|strb|strh|stur|sturb|sturh|ldp|ldpsw|stp|ldnp|stnp|ldar|ldarb|ldarh|ld1|st1|"
     r"stlr|stlrb|stlrh|ldadd[a-z]*|ldclr[a-z]*|ldeor[a-z]*|ldset[a-z]*|swp[a-z]*|cas[a-z]*|"
-    r"adr|adrp|b|b\.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|xpaci|"
+    r"adr|adrp|b|b\.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|xpaci|xpaclri|"
     r"fadd|fsub|fmul|fdiv|fmax|fmin|fmaxnm|fminnm|fnmul|fabs|fneg|fsqrt|fmov|"
     r"fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnmadd|fnmsub|"
     r"dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|"
