@@ -18,6 +18,8 @@
 #include "async_context_linux_arm64.h"
 
 #if LLAM_PLATFORM_LINUX && LLAM_ARCH_AARCH64 && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
+#include "runtime_platform.h"
+
 #include <asm/ptrace.h>
 #include <asm/sigcontext.h>
 #include <errno.h>
