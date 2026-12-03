@@ -59,6 +59,10 @@ def main():
             raise AssertionError("installation must contain one CMake package config")
         config_dir = configs[0].parent
         pc = pc_files[0]
+        version = next(line.removeprefix("Version: ").strip()
+                       for line in pc.read_text(encoding="utf-8").splitlines()
+                       if line.startswith("Version: "))
+        major, minor, patch = map(int, version.split("."))
         library_dir = pc.parent.parent
         env = os.environ.copy()
         env["PKG_CONFIG_LIBDIR"] = str(pc.parent)
@@ -71,6 +75,8 @@ def main():
         source = consumer / "main.c"
         source.write_text(
             "#include <llam/runtime.h>\n"
+            f"_Static_assert(LLAM_VERSION_MAJOR == {major} && LLAM_VERSION_MINOR == {minor} "
+            f"&& LLAM_VERSION_PATCH == {patch}, \"installed SDK version\");\n"
             "static void task(void *arg) { *(int *)arg = 1; }\n"
             "int main(void) { llam_runtime_opts_t opts; llam_runtime_t *rt; llam_task_t *t; int ran = 0; "
             "if (llam_runtime_opts_init(&opts, sizeof(opts))) return 1; opts.deterministic = 1; "
@@ -82,7 +88,7 @@ def main():
         )
         (consumer / "CMakeLists.txt").write_text(
             "cmake_minimum_required(VERSION 3.20)\nproject(sdk_consumer C)\n"
-            f'find_package(llam 3.0.0 EXACT CONFIG REQUIRED PATHS "{config_dir.as_posix()}" NO_DEFAULT_PATH)\n'
+            f'find_package(llam {version} EXACT CONFIG REQUIRED PATHS "{config_dir.as_posix()}" NO_DEFAULT_PATH)\n'
             "add_executable(sdk_consumer main.c)\n"
             "target_link_libraries(sdk_consumer PRIVATE llam::runtime)\n",
             encoding="utf-8",

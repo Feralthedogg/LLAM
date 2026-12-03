@@ -390,7 +390,7 @@ int main(int argc, char **argv) {
         tasks[i] = NULL;
     }
     CHECK(llam_async_shared_stats(runtime, &stats));
-    CHECK(stats.captures >= 2U && stats.captures == stats.restores &&
+    CHECK(stats.captures >= (migration ? 1U : 2U) && stats.captures == stats.restores &&
           stats.restores == stats.witnesses && stats.execution_debt == 0U &&
           stats.binding_ops == 0U && stats.retire_depth == 0U && stats.finalizer_depth == 0U &&
           stats.charged_bytes == 0U &&

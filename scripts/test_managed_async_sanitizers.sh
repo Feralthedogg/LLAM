@@ -64,10 +64,24 @@ for sanitizer in address thread; do
         "$source_root/tests/fixtures/managed/image_library.c" -o "$image"
     "$LLAM_MANAGED_NATIVE_VERIFY" "$image"
     python3 - "$build/$harness" "$image" <<'PY'
+import os
+import shutil
 import subprocess
 import sys
 
 for arguments in ([], ["--migration"]):
-    subprocess.run([*sys.argv[1:], *arguments], check=True, timeout=90)
+    with subprocess.Popen([*sys.argv[1:], *arguments]) as test:
+        try:
+            result = test.wait(timeout=90)
+        except subprocess.TimeoutExpired:
+            try:
+                if sys.platform == "linux" and os.getenv("GITHUB_ACTIONS") == "true" and shutil.which("gdb"):
+                    subprocess.run(["sudo", "-n", "gdb", "-nx", "-batch", "-ex",
+                                    "thread apply all bt", "-p", str(test.pid)], check=False, timeout=20)
+            finally:
+                test.kill()
+            raise
+        if result:
+            raise subprocess.CalledProcessError(result, test.args)
 PY
 done
