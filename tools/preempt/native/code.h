@@ -49,6 +49,7 @@ struct Instruction {
     bool nop = false;
     bool requiresLse = false;
     bool qualifiedReturn = false;
+    bool windowsNoreturnPadding = false;
     uint64_t target = 0;
     uint32_t definitions = 0;
     int indirectReg = -1;

@@ -293,7 +293,8 @@ Instruction Decoder::describe(const MCInst &inst, StringRef encoding, uint64_t p
                           : (mnemonic == "ud1" || mnemonic == "ud1l");
     Instruction info;
     info.size = static_cast<uint8_t>(encoding.size());
-    info.flow = classify(*analysis, inst, trap);
+    info.windowsNoreturnPadding = abi == LLAM_LLPM2_ABI_WIN64 && opcode == "INT3";
+    info.flow = classify(*analysis, inst, trap || info.windowsNoreturnPadding);
     info.qualified = ordinary(mnemonic, inst, locked);
     info.nop = mnemonic == "nop" || mnemonic == "nopw" || mnemonic == "nopl" || mnemonic == "nopq";
     info.requiresLse = arm && (mnemonic.starts_with("ldadd") || mnemonic.starts_with("ldclr") ||

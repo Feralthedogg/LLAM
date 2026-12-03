@@ -287,7 +287,7 @@ static void verifyInstruction(const llam_llpm2_entry_t &entry, const Instruction
                 !(entry.flags & LLAM_LLPM2_ENTRY_NORETURN), "unqualified managed body return");
         break;
     case Flow::Trap:
-        require(range->kind == LLAM_LLPM2_UNSAFE_NO_PREEMPT, "sanitizer trap is outside its unsafe range");
+        require(range->kind == LLAM_LLPM2_UNSAFE_NO_PREEMPT, "trap is outside its unsafe range");
         break;
     case Flow::IndirectBranch:
         throw std::runtime_error("indirect managed body branch");
@@ -302,6 +302,7 @@ uint64_t verifyManagedBody(const EntryView &view, const Instructions &code, cons
     if (!entry.execution_class) return 0;
     size_t row = 0, callsSeen = 0;
     uint64_t safe = 0;
+    bool afterNoreturn = false;
     for (uint64_t pc = entry.code_begin; pc < entry.code_end;) {
         const Instruction &inst = at(code, pc);
         const uint64_t next = address_add(pc, inst.size);
@@ -310,6 +311,10 @@ uint64_t verifyManagedBody(const EntryView &view, const Instructions &code, cons
         const llam_llpm2_range_t *range = row < view.ranges.size() ? &view.ranges[row] : nullptr;
         if (range && (range->begin > pc || range->end < next)) range = nullptr;
         const auto call = calls.find(pc);
+        if (inst.windowsNoreturnPadding) {
+            require(afterNoreturn && pc != entry.managed_entry,
+                    "Win64 call padding lacks a preceding noreturn call");
+        }
         verifyInstruction(entry, inst, range, pc, call != calls.end());
         if (inst.flow == Flow::Call) ++callsSeen;
         if (range && range->kind == LLAM_LLPM2_SAFE) {
@@ -319,10 +324,12 @@ uint64_t verifyManagedBody(const EntryView &view, const Instructions &code, cons
         if (inst.flow == Flow::DirectBranch || inst.flow == Flow::ConditionalBranch) {
             require(inst.target >= entry.code_begin && inst.target < entry.code_end && code.contains(inst.target),
                     "managed branch escapes its body or enters an instruction");
+            require(!at(code, inst.target).windowsNoreturnPadding, "managed branch reaches Win64 call padding");
         }
+        afterNoreturn = call != calls.end() && call->second;
         if (next == entry.code_end)
             require(inst.flow == Flow::Return || inst.flow == Flow::DirectBranch || inst.flow == Flow::Trap ||
-                    (call != calls.end() && call->second), "managed body falls through its extent");
+                    afterNoreturn, "managed body falls through its extent");
         pc = next;
     }
     require(callsSeen == calls.size() && code.contains(entry.managed_entry), "managed entry or call is missing");

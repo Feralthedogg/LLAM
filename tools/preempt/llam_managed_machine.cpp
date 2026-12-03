@@ -222,6 +222,21 @@ bool sanitizerTrap(const MachineInstr &MI, StringRef Name, bool Arm) {
     return Immediate == 1 || (Immediate >= 0x5500 && Immediate <= 0x55ff);
 }
 
+// The Win64 unwinder needs a real instruction at the hardware return PC of a
+// trailing call. LLVM inserts INT3 after a noreturn call for that purpose.
+bool windowsNoreturnPadding(const MachineInstr &MI, StringRef Name, const Triple &T) {
+    if (!T.isOSWindows() || Name != "INT3") return false;
+    const MachineInstr *Previous = MI.getPrevNode();
+    while (Previous != nullptr && Previous->isMetaInstruction()) Previous = Previous->getPrevNode();
+    if (Previous == nullptr || !Previous->isCall()) return false;
+    for (const MachineOperand &Operand : Previous->operands()) {
+        if (!Operand.isGlobal()) continue;
+        const auto *Callee = dyn_cast<Function>(Operand.getGlobal());
+        if (Callee != nullptr) return Callee->doesNotReturn();
+    }
+    return false;
+}
+
 bool forbiddenRegister(const MachineInstr &MI, const TargetRegisterInfo &TRI,
                        bool Arm, bool Linux) {
     for (const MachineOperand &Operand : MI.operands()) {
@@ -331,7 +346,8 @@ public:
                         if (O.isGlobal()) Target = dyn_cast<Function>(O.getGlobal());
                     }
                     if (callEffect(Target) == LLAM_LLPM2_EFFECT_UNKNOWN) Failure = "unknown native call";
-                } else if (!MI.isReturn() && !sanitizerTrap(MI, Name, Arm) && !ordinaryOpcode(Name, Arm)) {
+                } else if (!MI.isReturn() && !sanitizerTrap(MI, Name, Arm) &&
+                           !windowsNoreturnPadding(MI, Name, T) && !ordinaryOpcode(Name, Arm)) {
                     Failure = Name.str();
                 }
                 if (Arm && (Name.starts_with("LDADD") || Name.starts_with("LDCLR") ||
@@ -378,7 +394,8 @@ public:
                     Kind = LLAM_LLPM2_UNSAFE_STACK;
                 } else if (MI.isReturn()) Kind = LLAM_LLPM2_UNSAFE_NATIVE_ENTRY;
                 else if (MI.isCall()) Kind = LLAM_LLPM2_UNSAFE_FOREIGN;
-                else if (sanitizerTrap(MI, TII.getName(MI.getOpcode()), Arm)) Kind = LLAM_LLPM2_UNSAFE_NO_PREEMPT;
+                else if (sanitizerTrap(MI, TII.getName(MI.getOpcode()), Arm) ||
+                         windowsNoreturnPadding(MI, TII.getName(MI.getOpcode()), T)) Kind = LLAM_LLPM2_UNSAFE_NO_PREEMPT;
                 if (Class != LLAM_LLPM2_LEGACY) Ranges.push_back({Begin, After, Kind});
                 if (MI.isCall() && Class != LLAM_LLPM2_LEGACY) {
                     const Function *Target = nullptr;

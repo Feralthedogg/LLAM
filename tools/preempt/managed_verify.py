@@ -733,6 +733,8 @@ def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
     starts = set()
     branches = []
     seen_calls = set()
+    padding = set()
+    after_noreturn = False
     while pc < entry.end:
         require(pc in decoded, f"managed body is not on an instruction boundary: 0x{pc:x}")
         size, mnemonic, operands = decoded[pc]
@@ -741,7 +743,11 @@ def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
         while current is not None and current.end <= pc:
             current = next(ranges, None)
         covered = current is not None and current.begin <= pc and pc + size <= current.end
-        trap = sanitizer_trap(mnemonic, operands, architecture)
+        win_padding = native_abi == 3 and mnemonic == "int3"
+        if win_padding:
+            require(after_noreturn and pc != entry.body, "Win64 call padding lacks a preceding noreturn call")
+            padding.add(pc)
+        trap = win_padding or sanitizer_trap(mnemonic, operands, architecture)
         if not covered:
             # LLVM may insert alignment padding between the per-MI witnesses.
             require(mnemonic in ("nop", "nopw", "nopl", "nopq"), "unwitnessed managed body instruction")
@@ -759,13 +765,14 @@ def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
             if branch_instruction(mnemonic, architecture):
                 require(not operands.strip().startswith("*"), "indirect managed branch")
                 branches.append(direct_target(operands))
+        after_noreturn = pc in calls and calls[pc].target in noreturn_targets
         if pc + size == entry.end:
             require(trap or mnemonic in ("ret", "retq", "b", "jmp", "jmpq") or
-                    (pc in calls and calls[pc].target in noreturn_targets),
+                    after_noreturn,
                     "managed body falls through outside its extent")
         pc += size
     require(seen_calls == set(calls), "managed body has a missing call")
-    require(entry.body in starts and all(target in starts for target in branches),
+    require(entry.body in starts and all(target in starts and target not in padding for target in branches),
             "managed branch escapes its body or enters an instruction")
 
 
