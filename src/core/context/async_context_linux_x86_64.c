@@ -1980,11 +1980,13 @@ static int llam_async_preempt_enable_configured(llam_runtime_t *runtime, bool pr
         errno = EBUSY;
         goto unlock;
     }
-#if defined(LLAM_TSAN_BUILD) && !LLAM_TSAN_FIBERS
-    /* A native TSan continuation requires compiler-rt fiber tracking. */
-    capability_failure = LLAM_PREEMPT_FAILURE_CONTEXT_UNSUPPORTED;
-    errno = ENOTSUP;
-    goto unlock;
+#if defined(LLAM_TSAN_BUILD)
+    /* TSan requires fiber tracking and compiler-qualified managed images. */
+    if (!LLAM_TSAN_FIBERS || !preparing) {
+        capability_failure = LLAM_PREEMPT_FAILURE_CONTEXT_UNSUPPORTED;
+        errno = ENOTSUP;
+        goto unlock;
+    }
 #endif
     if (pinned_runtime->preempt_mode < LLAM_PREEMPT_AUTO) {
         capability_failure = LLAM_PREEMPT_FAILURE_COOPERATIVE_MODE;

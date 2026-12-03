@@ -1044,7 +1044,7 @@ static int async_test_signal_faults(void) {
 #endif
 
 #if defined(LLAM_TSAN_BUILD)
-static int async_test_intercepted_context_refusal(void) {
+static int async_test_tsan_unqualified_range_refusal(void) {
     llam_runtime_opts_t options;
     llam_runtime_t *runtime = NULL;
     int result = 1;
@@ -1059,7 +1059,7 @@ static int async_test_intercepted_context_refusal(void) {
         atomic_load_explicit(&runtime->preempt_capability.failure_reason, memory_order_acquire) ==
             LLAM_PREEMPT_FAILURE_CONTEXT_UNSUPPORTED) {
         result = 0;
-        puts("test_async_preempt_linux_x86_64: intercepted kernel context refused before native publication");
+        puts("test_async_preempt_linux_x86_64: TSan refused a caller-certified range before native publication");
     }
     llam_runtime_destroy(runtime);
     return result;
@@ -1097,7 +1097,7 @@ int main(int argc, char **argv) {
         return 1;
     }
 #if defined(LLAM_TSAN_BUILD)
-    return async_test_intercepted_context_refusal();
+    return async_test_tsan_unqualified_range_refusal();
 #endif
     memset(&state, 0, sizeof(state));
     atomic_init(&state.release_leaf, 0U);
