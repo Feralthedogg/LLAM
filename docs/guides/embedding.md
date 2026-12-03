@@ -218,11 +218,11 @@ same-process memory read/write.
 Use a process boundary and broker-mode isolation when untrusted code must not
 read runtime internals. See [Security model](../reference/security/index.md).
 
-## Development: owned task scopes
+## Owned task scopes
 
 ABI 2.5 adds [owned scopes and typed outcomes](../reference/api/scopes.md) for
-embedders that need separate execution ownership and result ownership. The stable
-3.0.0 archive remains ABI 2.4. Create a scope on the explicit runtime, submit owned
+embedders that need separate execution ownership and result ownership. The 3.0.1
+SDK provides ABI 2.7. Create a scope on the explicit runtime, submit owned
 arguments and retain futures. On cancellation, use a scope cleanup deadline;
 `llam_scope_cancel_and_drain_until` shields the caller's cancelled request budget
 while preserving its explicit cleanup deadline. Retry after timeout before
@@ -235,7 +235,7 @@ task entries still follow the managed compiler/image admission contract.
 
 ## Borrowed scopes and local domains
 
-Development ABI 2.6 adds `llam_task_group_drain` for children borrowing a parent's
+ABI 2.6 adds `llam_task_group_drain` for children borrowing a parent's
 stack. Request group cancellation if needed, then drain before leaving the scope.
 Successful drain seals admission and consumes every accepted child handle after
 execution retirement, even if the caller is cancelled, its request deadline has

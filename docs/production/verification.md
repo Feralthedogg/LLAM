@@ -106,16 +106,16 @@ Or:
 make package
 ```
 
-Tag pushes such as `v3.0.0` build and publish `.tar.xz` archives for Linux x86_64,
+Tag pushes such as `v3.0.1` build and publish `.tar.xz` archives for Linux x86_64,
 Linux aarch64, macOS x86_64, and macOS arm64, plus a native Windows x86_64 `.zip`,
 through `.github/workflows/release.yml`.
 
-Release archives should stay self-contained: public headers, static and shared
-libraries, CMake config, pkg-config metadata, examples, install scripts, and
-operations docs. On Linux x86-64, an `LLAM_PREEMPT_TOOLING=auto` or `required` package may
-also include the optional `llam-clang` driver, metadata inspector, LLVM plugin,
-and `share/llam/preempt/tooling.conf`; the release fixture checks that absent
-optional tooling is represented as unavailable rather than silently enabled.
+Release SDKs include public headers, static and shared runtime libraries,
+consumer metadata, examples, and the managed producer and verifier. Each target
+builds and tests its SDK with the matching LLVM toolchain. The workflow publishes
+the checksum manifest and install scripts after the five archive jobs pass.
+Linux x86-64 packages can also include the legacy metadata tools selected by
+`LLAM_PREEMPT_TOOLING`. The release fixture checks the tooling manifest.
 
 ## Preemption capability gate
 
@@ -134,9 +134,9 @@ cooperative fallback or `ENOTSUP`.
 
 `test_default_policy_internal` also checks the ordinary constructors. They default to
 `ASYNC_REQUIRED`, refuse an unqualified task entry and the `COOPERATIVE` mode, and
-return `ENOTSUP` in a build without a native backend and in a Linux TSan build, while
-the `*_compat` constructors
-keep running plain C.
+return `ENOTSUP` in builds without a qualified native backend. The
+`*_compat` constructors keep running plain C. Use the managed sanitizer gate
+above to verify an instrumented runtime and admitted image.
 
 ## Bug-hunter validation profile
 

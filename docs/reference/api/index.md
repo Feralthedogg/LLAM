@@ -1,7 +1,8 @@
 # API overview
 
 This page maps the stable public surface in `include/llam/runtime.h`,
-`include/llam/scope.h` (ABI 2.5+) and `include/llam/executor.h` (development ABI 2.6), `include/llam/io.h`, `include/llam/managed.h`, and `include/llam/platform.h`. Use it to find the right API
+`include/llam/scope.h` (ABI 2.5+), `include/llam/executor.h` (ABI 2.6+),
+`include/llam/io.h`, `include/llam/managed.h`, and `include/llam/platform.h`. Use it to find the right API
 group quickly, then check [Options](../options/runtime.md) and [ABI contract](../abi/index.md)
 when you need field-level or binary-compatibility rules.
 
@@ -17,11 +18,11 @@ when you need field-level or binary-compatibility rules.
 
 - [Execution controls](executors.md)
 
-    Development ABI 2.6: short no-preemption regions.
+    Short no-preemption regions and shared local executors.
 
 - [Owned scopes and typed outcomes](scopes.md)
 
-    Development ABI 2.5: owned inputs, independent futures, and cancellation-safe drain.
+    Owned inputs, independent futures, and cancellation-safe drain.
 
 - [Time and cancellation](time.md)
 
@@ -29,7 +30,7 @@ when you need field-level or binary-compatibility rules.
 
 - [Sync and channels](sync.md)
 
-    Mutexes, condition variables, channels, and select.
+    Mutexes, reader-writer locks, condition variables, channels, and select.
 
 - [I/O](io.md)
 

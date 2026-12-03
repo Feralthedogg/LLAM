@@ -7,8 +7,8 @@ Configure the install scripts, CMake, and the Makefile.
 POSIX:
 
 ```sh
-curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.0.0/install.sh |
-  sh -s -- --version 3.0.0 --prefix "$HOME/.local"
+curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.0.1/install.sh |
+  sh -s -- --version 3.0.1 --prefix "$HOME/.local"
 ```
 
 | Option | Meaning |
@@ -21,21 +21,22 @@ curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.0.0/install
 | `--force` | Allow overwrite of existing installed files. |
 | `-h`, `--help` | Print usage. |
 
-These commands install 3.0.0. A [source build](../../start/build.md) is also available.
+These commands install the 3.0.1 SDK. See [Build from source](../../start/build.md)
+to configure a local runtime or producer build.
 
 Choose a release or target explicitly when automatic host detection is not what
 you want:
 
 ```sh
-curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.0.0/install.sh |
-  sh -s -- --version 3.0.0 --target macos-aarch64 --prefix "$HOME/.local"
+curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.0.1/install.sh |
+  sh -s -- --version 3.0.1 --target macos-aarch64 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
 
 ```powershell
-Invoke-WebRequest "https://github.com/Feralthedogg/LLAM/releases/download/v3.0.0/install.ps1" -OutFile install.ps1
-.\install.ps1 -Version 3.0.0 -Prefix "$env:LOCALAPPDATA\LLAM"
+Invoke-WebRequest "https://github.com/Feralthedogg/LLAM/releases/download/v3.0.1/install.ps1" -OutFile install.ps1
+.\install.ps1 -Version 3.0.1 -Prefix "$env:LOCALAPPDATA\LLAM"
 ```
 
 | Parameter | Meaning |
@@ -55,8 +56,8 @@ Invoke-WebRequest "https://github.com/Feralthedogg/LLAM/releases/download/v3.0.0
 | `CMAKE_INSTALL_PREFIX` | path | Install destination used by `cmake --install`. |
 | `CMAKE_OSX_ARCHITECTURES` | one architecture | Select macOS architecture. Universal macOS builds are not supported yet. |
 | `LLAM_ENABLE_WINDOWS_BACKEND` | `ON`, `OFF` | Enables the native Windows backend. Defaults to `ON`, and native Windows builds require it. |
-| `LLAM_EXPERIMENTAL_ASYNC_PREEMPT` | `ON`, `OFF` | Build native asynchronous preemption backends. Defaults to `ON` on Linux and macOS x86_64/AArch64, and Windows x86_64 with MinGW. Hosts must pass the runtime's native probe. Builds without a backend expose the `*_compat` constructors for boundary/safepoint preemption. |
-| `LLAM_MANAGED_TOOLING` | `off`, `auto`, `required` | Build the LLVM 23.1.2 managed C tooling. Defaults to `off`. See [Managed C](../../guides/managed-c.md). |
+| `LLAM_EXPERIMENTAL_ASYNC_PREEMPT` | `ON`, `OFF` | Build native asynchronous preemption backends. Defaults to `ON` on Linux and macOS x86_64/AArch64 and Windows x86_64 with MinGW or MSVC. Hosts must pass the runtime's native probe. Builds without a backend expose the `*_compat` constructors for boundary/safepoint preemption. |
+| `LLAM_MANAGED_TOOLING` | `off`, `auto`, `required` | Build the managed producer and verifier with LLVM 23.1.2 or a later 23.1 patch release. Use the same LLVM build to run the producer. Defaults to `off`. See [Managed C](../../guides/managed-c.md). |
 | `LLAM_PREEMPT_TOOLING` | `off`, `auto`, `required` | Build the optional compiler metadata tooling. Defaults to `off`. See [Preemption metadata](../../guides/preempt-metadata.md). |
 | `LLAM_WINDOWS_ASYNC_SCHEDULER_ORACLE` | `ON`, `OFF` | Build the test-only Windows x64 native scheduler async-restore oracle. Defaults to `OFF`. |
 
