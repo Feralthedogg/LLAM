@@ -770,7 +770,7 @@ def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
 
 
 def decode(path: Path, objdump: Path, architecture: int) -> dict[int, tuple[int, str, str]]:
-    features = ["--mattr=+pauth"] if architecture == 2 else []
+    features = ["--mattr=+lse,+pauth"] if architecture == 2 else []
     result = subprocess.run([str(objdump), "--disassemble", "--print-imm-hex", *features, str(path)],
                             check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     instructions = {}

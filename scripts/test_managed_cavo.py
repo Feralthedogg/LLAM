@@ -95,11 +95,12 @@ def repin_sdk(cavo: Path, llam: Path, llvm: Path, ref: str) -> str:
     )
     text = replace_once(text, llvm_pin, f'pub const LLVM_VERSION: &str = "{version}";')
     source.write_text(update_sdk_sources(text, llam), encoding="utf-8")
-    pin_host_abi(cavo, llam)
+    pin_host_abi(cavo, llam, product[1])
+    pin_doctor_test(cavo, product[1])
     return revision
 
 
-def pin_host_abi(cavo: Path, llam: Path) -> None:
+def pin_host_abi(cavo: Path, llam: Path, product: str) -> None:
     header = (llam / "include/llam/runtime.h").read_text(encoding="utf-8")
     minor = re.search(r'^#define LLAM_ABI_VERSION_MINOR ([0-9]+)[uU]?$', header, re.MULTILINE)
     if minor is None:
@@ -108,7 +109,24 @@ def pin_host_abi(cavo: Path, llam: Path) -> None:
     host_text = replace_once(host.read_text(encoding="utf-8"),
                              r'^(#if LLAM_ABI_VERSION_MAJOR != 2 \|\| LLAM_ABI_VERSION_MINOR) (?:!=|<) [0-9]+$',
                              rf'\g<1> != {minor[1]}')
+    major, minor, patch = product.split(".")
+    host_text = replace_once(
+        host_text,
+        r'^#if LLAM_VERSION_MAJOR != [0-9]+ \|\| LLAM_VERSION_MINOR != [0-9]+ \|\| LLAM_VERSION_PATCH != [0-9]+$',
+        f"#if LLAM_VERSION_MAJOR != {major} || LLAM_VERSION_MINOR != {minor} || LLAM_VERSION_PATCH != {patch}",
+    )
+    host_text = re.sub(r'^#error Cavo requires the pinned LLAM [0-9.]+ runtime SDK$',
+                       f"#error Cavo requires the pinned LLAM {product} runtime SDK",
+                       host_text, flags=re.MULTILINE)
     host.write_text(host_text, encoding="utf-8")
+
+
+def pin_doctor_test(cavo: Path, product: str) -> None:
+    test = cavo / "compiler/tests/native_cli.rs"
+    text = test.read_text(encoding="utf-8")
+    # Older pinned consumers embed the literal rather than use LLAM_RELEASE.
+    text = re.sub(r'"LLAM: [0-9]+\.[0-9]+\.[0-9]+"', f'"LLAM: {product}"', text)
+    test.write_text(text, encoding="utf-8")
 
 
 def test_sdk(args: argparse.Namespace, scratch: Path) -> None:

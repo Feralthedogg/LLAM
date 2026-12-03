@@ -52,6 +52,11 @@ int main(int argc, char **argv) {
         {.iterations = 60000000U, .seed = 11U, .await_observer = 1U},
         {.iterations = 60000000U, .seed = 29U, .await_observer = 1U}
     };
+#if LLAM_SANITIZER_FIBERS
+    /* Instrumented memory accesses cross compiler-rt guards. Both tasks still
+     * wait for the no-yield observer, requiring the native capture path. */
+    for (unsigned i = 0U; i < 2U; ++i) work[i].iterations = 250000U;
+#endif
     llam_managed_cpu_observation_t observation = {.first = &work[0], .second = &work[1]};
     int result = 1;
     module = dlopen(argv[1], RTLD_NOW | RTLD_LOCAL);

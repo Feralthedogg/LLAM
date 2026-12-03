@@ -32,10 +32,15 @@ export TSAN_OPTIONS="${TSAN_OPTIONS:-halt_on_error=1}"
 case "$(uname -s)" in
     Darwin)
         extension=dylib
+        harness=test_managed_async_compiler
         library_flags=(-dynamiclib -Wl,-undefined,dynamic_lookup -fno-register-global-dtors-with-atexit)
         ;;
     Linux)
         extension=so
+        case "$(uname -m)" in
+            x86_64) harness=test_managed_linux_compiler ;;
+            *) harness=test_managed_async_compiler ;;
+        esac
         library_flags=(-shared)
         ;;
     *) echo "this test requires Linux or macOS" >&2; exit 2 ;;
@@ -47,9 +52,10 @@ for sanitizer in address thread; do
     cmake -S "$source_root" -B "$build" -DCMAKE_BUILD_TYPE=RelWithDebInfo \
         -DCMAKE_C_COMPILER="$LLAM_LLVM_BIN/clang" \
         -DCMAKE_C_FLAGS="-fsanitize=$sanitizer -fno-omit-frame-pointer" \
-        -DLLAM_MANAGED_TOOLING=off -DLLAM_PREEMPT_TOOLING=off
+        -DLLAM_MANAGED_TOOLING=off -DLLAM_PREEMPT_TOOLING=off \
+        -DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON
     cmake --build "$build" --parallel 4 --target \
-        test_managed_scheduler_internal test_managed_async_compiler
+        test_managed_scheduler_internal "$harness"
     "$build/test_managed_scheduler_internal" --sanitizer-fibers
 
     image="$build/managed-image-$sanitizer.$extension"
@@ -57,6 +63,11 @@ for sanitizer in address thread; do
         "-fsanitize=$sanitizer" "${library_flags[@]}" \
         "$source_root/tests/fixtures/managed/image_library.c" -o "$image"
     "$LLAM_MANAGED_NATIVE_VERIFY" "$image"
-    "$build/test_managed_async_compiler" "$image"
-    "$build/test_managed_async_compiler" "$image" --migration
+    python3 - "$build/$harness" "$image" <<'PY'
+import subprocess
+import sys
+
+for arguments in ([], ["--migration"]):
+    subprocess.run([*sys.argv[1:], *arguments], check=True, timeout=90)
+PY
 done
