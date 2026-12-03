@@ -54,9 +54,17 @@ void managed_image_cpu_task(void *argument) {
     u64 result = 0U;
     for (unsigned i = 0U; i < 8U; ++i) result += lanes[i];
     work->result = result;
+    u64 checksum = work->seed;
     while (work->await_observer && !__atomic_load_n(&work->capture_release, __ATOMIC_ACQUIRE)) {
-        /* Release depends on both tasks and the observer having run. */
+        /* Retain a stretch of computation between guarded sanitizer calls.
+         * Release still depends on both tasks and the observer having run. */
+        for (unsigned i = 0U; i < 32768U; ++i) {
+            checksum ^= checksum << 7U;
+            checksum ^= checksum >> 9U;
+            checksum *= 1099511628211ULL;
+        }
     }
+    work->wait_checksum = checksum;
     __atomic_store_n(&work->finished, 1U, __ATOMIC_RELEASE);
 }
 

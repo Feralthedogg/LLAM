@@ -539,6 +539,25 @@ unsigned localEffects(Function &F,
     return Effects;
 }
 
+bool normalizePrivateCallingConvention(Function &F) {
+    if (!F.hasLocalLinkage() || F.getCallingConv() != CallingConv::Fast || F.hasAddressTaken())
+        return false;
+    F.setCallingConv(CallingConv::C);
+    for (User *U : F.users()) {
+        if (auto *Call = dyn_cast<CallBase>(U)) Call->setCallingConv(CallingConv::C);
+    }
+    return true;
+}
+
+class ManagedABIPass : public PassInfoMixin<ManagedABIPass> {
+public:
+    PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
+        bool Changed = false;
+        for (Function &F : M) Changed |= normalizePrivateCallingConvention(F);
+        return Changed ? PreservedAnalyses::none() : PreservedAnalyses::all();
+    }
+};
+
 class ManagedPass : public PassInfoMixin<ManagedPass> {
 public:
     PreservedAnalyses run(Module &M, ModuleAnalysisManager &) {
@@ -571,12 +590,7 @@ public:
             // LLVM may choose fastcc for a nonescaping C helper before this
             // final IR pass. Normalize that private ABI and all of its direct
             // callers together; no native function-pointer contract is changed.
-            if (F.hasLocalLinkage() && F.getCallingConv() == CallingConv::Fast && !F.hasAddressTaken()) {
-                F.setCallingConv(CallingConv::C);
-                for (User *U : F.users()) {
-                    if (auto *Call = dyn_cast<CallBase>(U)) Call->setCallingConv(CallingConv::C);
-                }
-            }
+            normalizePrivateCallingConvention(F);
             Functions.push_back(&F);
             Effects[&F] = localEffects(F, Annotations, TLI);
         }
@@ -942,8 +956,9 @@ extern "C" LLVM_ATTRIBUTE_WEAK PassPluginLibraryInfo llvmGetPassPluginInfo() {
                 });
             PB.registerPipelineParsingCallback(
                 [](StringRef Name, ModulePassManager &PM, ArrayRef<PassBuilder::PipelineElement>) {
-                    if (Name != "llam-managed") return false;
-                    PM.addPass(ManagedPass());
+                    if (Name == "llam-managed-abi") PM.addPass(ManagedABIPass());
+                    else if (Name == "llam-managed") PM.addPass(ManagedPass());
+                    else return false;
                     return true;
                 });
         }};
