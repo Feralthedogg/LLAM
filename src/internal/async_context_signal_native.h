@@ -28,21 +28,21 @@ typedef llam_linux_arm64_async_machine_t llam_async_signal_machine_t;
 #define llam_signal_save_gate llam_linux_arm64_async_save_gate
 #define llam_signal_gate_begin llam_linux_arm64_async_gate_begin
 #define llam_signal_gate_end llam_linux_arm64_async_gate_end
-static inline uintptr_t llam_signal_frame_pc(const ucontext_t *frame) { return frame->uc_mcontext.pc; }
-static inline uintptr_t llam_signal_frame_sp(const ucontext_t *frame) { return frame->uc_mcontext.sp; }
-static inline uint64_t llam_signal_frame_flags(const ucontext_t *frame) { return frame->uc_mcontext.pstate; }
-static inline uint64_t llam_signal_machine_flags(const llam_async_signal_machine_t *machine) { return machine->pstate; }
-static inline int llam_signal_read(const ucontext_t *frame, int error, uintptr_t low, uintptr_t high,
+static inline LLAM_NO_FIBER_SANITIZER uintptr_t llam_signal_frame_pc(const ucontext_t *frame) { return frame->uc_mcontext.pc; }
+static inline LLAM_NO_FIBER_SANITIZER uintptr_t llam_signal_frame_sp(const ucontext_t *frame) { return frame->uc_mcontext.sp; }
+static inline LLAM_NO_FIBER_SANITIZER uint64_t llam_signal_frame_flags(const ucontext_t *frame) { return frame->uc_mcontext.pstate; }
+static inline LLAM_NO_FIBER_SANITIZER uint64_t llam_signal_machine_flags(const llam_async_signal_machine_t *machine) { return machine->pstate; }
+static inline LLAM_NO_FIBER_SANITIZER int llam_signal_read(const ucontext_t *frame, int error, uintptr_t low, uintptr_t high,
                                     llam_async_signal_machine_t *machine) {
     (void)low; (void)high;
     return llam_linux_arm64_async_read(frame, error, machine);
 }
-static inline int llam_signal_redirect(ucontext_t *frame, const llam_ctx_t *scheduler,
+static inline LLAM_NO_FIBER_SANITIZER int llam_signal_redirect(ucontext_t *frame, const llam_ctx_t *scheduler,
                                         const sigset_t *mask, uintptr_t low, uintptr_t high) {
     (void)low; (void)high;
     return llam_linux_arm64_async_redirect(frame, scheduler, mask);
 }
-static inline int llam_signal_restore(ucontext_t *frame, const llam_async_signal_machine_t *machine,
+static inline LLAM_NO_FIBER_SANITIZER int llam_signal_restore(ucontext_t *frame, const llam_async_signal_machine_t *machine,
                                        uintptr_t low, uintptr_t high) {
     (void)low; (void)high;
     return llam_linux_arm64_async_restore(frame, machine);
@@ -51,7 +51,7 @@ static inline int llam_signal_restore(ucontext_t *frame, const llam_async_signal
 #error "No qualified signal-native transport for this target"
 #endif
 
-static inline bool llam_signal_mask_blocks(const sigset_t *mask, int number) {
+static inline LLAM_NO_FIBER_SANITIZER bool llam_signal_mask_blocks(const sigset_t *mask, int number) {
     uint64_t words[LLAM_ASYNC_SIGNAL_MASK_WORDS];
     memcpy(words, mask, sizeof(words));
     unsigned bit = (unsigned)number - 1U;
@@ -59,7 +59,7 @@ static inline bool llam_signal_mask_blocks(const sigset_t *mask, int number) {
         (words[bit / 64U] & (UINT64_C(1) << (bit % 64U))) != 0U;
 }
 
-static inline void llam_signal_machine_mask(const llam_async_signal_machine_t *machine, sigset_t *mask) {
+static inline LLAM_NO_FIBER_SANITIZER void llam_signal_machine_mask(const llam_async_signal_machine_t *machine, sigset_t *mask) {
     memset(mask, 0, sizeof(*mask));
     memcpy(mask, &machine->signal_mask, LLAM_ASYNC_SIGNAL_MASK_WORDS * sizeof(uint64_t));
 }

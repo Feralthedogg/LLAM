@@ -65,26 +65,47 @@ typedef struct llam_linux_arm64_signal_layout {
     uint16_t sve_payload_size;
 } llam_linux_arm64_signal_layout_t;
 
-static bool llam_linux_arm64_async_address(uint64_t address, uint64_t alignment) {
+/* The kernel may interrupt a compiler-rt interceptor. Bytewise access in
+ * sanitizer builds keeps these frame operations out of libc interceptors. */
+static LLAM_NO_FIBER_SANITIZER void llam_arm64_frame_copy(void *dest, const void *source, size_t size) {
+#if LLAM_SANITIZER_FIBERS
+    volatile unsigned char *out = dest;
+    const volatile unsigned char *in = source;
+    for (size_t i = 0; i < size; ++i) out[i] = in[i];
+#else
+    memcpy(dest, source, size);
+#endif
+}
+
+static LLAM_NO_FIBER_SANITIZER void llam_arm64_frame_zero(void *dest, size_t size) {
+#if LLAM_SANITIZER_FIBERS
+    volatile unsigned char *out = dest;
+    for (size_t i = 0; i < size; ++i) out[i] = 0;
+#else
+    memset(dest, 0, size);
+#endif
+}
+
+static LLAM_NO_FIBER_SANITIZER bool llam_linux_arm64_async_address(uint64_t address, uint64_t alignment) {
     /* Initial untagged address profile. No PAC/tagged PC or SP inference. */
     return address != 0U && (address >> 56U) == 0U && (address & (alignment - 1U)) == 0U;
 }
 
-static bool llam_linux_arm64_async_general(uint64_t pc, uint64_t sp, uint64_t pstate) {
+static LLAM_NO_FIBER_SANITIZER bool llam_linux_arm64_async_general(uint64_t pc, uint64_t sp, uint64_t pstate) {
     return llam_linux_arm64_async_address(pc, 4U) &&
            llam_linux_arm64_async_address(sp, 16U) &&
            (pstate & ~LLAM_LINUX_ARM64_PSTATE_ALLOWED) == 0U;
 }
 
-static size_t llam_linux_arm64_sve_record_size(size_t payload_size) {
+static LLAM_NO_FIBER_SANITIZER size_t llam_linux_arm64_sve_record_size(size_t payload_size) {
     const size_t align_mask = LLAM_LINUX_ARM64_RECORD_ALIGN - 1U;
     return (SVE_SIG_REGS_OFFSET + payload_size + align_mask) & ~align_mask;
 }
 
-static int llam_linux_arm64_signal_sve(const unsigned char *record, size_t offset,
+static LLAM_NO_FIBER_SANITIZER int llam_linux_arm64_signal_sve(const unsigned char *record, size_t offset,
                                        size_t size, llam_linux_arm64_signal_layout_t *layout) {
     struct sve_context sve;
-    memcpy(&sve, record, sizeof(sve));
+    llam_arm64_frame_copy(&sve, record, sizeof(sve));
     if (layout->sve_record_size != 0U || !sve_vl_valid(sve.vl) || sve.flags != 0U ||
         sve.__reserved[0] != 0U || sve.__reserved[1] != 0U) return ENOTSUP;
 
@@ -100,7 +121,7 @@ static int llam_linux_arm64_signal_sve(const unsigned char *record, size_t offse
     return 0;
 }
 
-static int llam_linux_arm64_async_profile(const ucontext_t *frame, llam_linux_arm64_signal_layout_t *layout) {
+static LLAM_NO_FIBER_SANITIZER int llam_linux_arm64_async_profile(const ucontext_t *frame, llam_linux_arm64_signal_layout_t *layout) {
     if (frame == NULL) return EINVAL;
     if (!llam_linux_arm64_async_general(frame->uc_mcontext.pc, frame->uc_mcontext.sp,
                                        frame->uc_mcontext.pstate)) return ENOTSUP;
@@ -110,7 +131,7 @@ static int llam_linux_arm64_async_profile(const ucontext_t *frame, llam_linux_ar
     *layout = (llam_linux_arm64_signal_layout_t){.fpsimd_offset = SIZE_MAX};
     while (offset <= sizeof(frame->uc_mcontext.__reserved) - LLAM_LINUX_ARM64_RECORD_ALIGN) {
         uint32_t header[2];
-        memcpy(header, records + offset, sizeof(header));
+        llam_arm64_frame_copy(header, records + offset, sizeof(header));
         if (header[0] == 0U && header[1] == 0U) {
             layout->terminator = offset;
             return layout->fpsimd_offset == SIZE_MAX ? ENOTSUP : 0;
@@ -136,34 +157,34 @@ static int llam_linux_arm64_async_profile(const ucontext_t *frame, llam_linux_ar
     return ENOTSUP;
 }
 
-int llam_linux_arm64_async_read(const ucontext_t *frame, int entry_errno,
+LLAM_NO_FIBER_SANITIZER int llam_linux_arm64_async_read(const ucontext_t *frame, int entry_errno,
                               llam_linux_arm64_async_machine_t *out) {
     llam_linux_arm64_signal_layout_t layout;
     if (out == NULL) return EINVAL;
     int error = llam_linux_arm64_async_profile(frame, &layout);
     if (error != 0) return error;
 
-    memcpy(out->x, frame->uc_mcontext.regs, sizeof(out->x));
+    llam_arm64_frame_copy(out->x, frame->uc_mcontext.regs, sizeof(out->x));
     out->sp = frame->uc_mcontext.sp;
     out->pc = frame->uc_mcontext.pc;
     out->pstate = frame->uc_mcontext.pstate;
     /* Only the kernel's 64 signal bits, not glibc's reserved sigset padding. */
-    memcpy(&out->signal_mask, &frame->uc_sigmask, sizeof(out->signal_mask));
+    llam_arm64_frame_copy(&out->signal_mask, &frame->uc_sigmask, sizeof(out->signal_mask));
     const unsigned char *fpsimd = frame->uc_mcontext.__reserved + layout.fpsimd_offset;
-    memcpy(&out->fpsr, fpsimd + 8U, sizeof(out->fpsr));
-    memcpy(&out->fpcr, fpsimd + 12U, sizeof(out->fpcr));
-    memcpy(out->q, fpsimd + 16U, sizeof(out->q));
+    llam_arm64_frame_copy(&out->fpsr, fpsimd + 8U, sizeof(out->fpsr));
+    llam_arm64_frame_copy(&out->fpcr, fpsimd + 12U, sizeof(out->fpcr));
+    llam_arm64_frame_copy(out->q, fpsimd + 16U, sizeof(out->q));
     out->entry_errno = entry_errno;
     out->sve_vl = layout.sve_vl;
     out->sve_payload_size = layout.sve_payload_size;
     if (layout.sve_payload_size != 0U)
-        memcpy(out->sve, frame->uc_mcontext.__reserved + layout.sve_offset + SVE_SIG_REGS_OFFSET,
+        llam_arm64_frame_copy(out->sve, frame->uc_mcontext.__reserved + layout.sve_offset + SVE_SIG_REGS_OFFSET,
                layout.sve_payload_size);
     out->valid = true; /* Caller release-publishes the containing bank afterwards. */
     return 0;
 }
 
-int llam_linux_arm64_async_redirect(ucontext_t *frame, const llam_ctx_t *scheduler,
+LLAM_NO_FIBER_SANITIZER int llam_linux_arm64_async_redirect(ucontext_t *frame, const llam_ctx_t *scheduler,
                                   const sigset_t *scheduler_mask) {
     llam_linux_arm64_signal_layout_t layout;
     if (scheduler == NULL || scheduler_mask == NULL) return EINVAL;
@@ -180,11 +201,11 @@ int llam_linux_arm64_async_redirect(ucontext_t *frame, const llam_ctx_t *schedul
     /* M inherits the interrupted native thread's SSBS, not a cached policy.
      * Complete validation above still refuses every other non-NZCV bit. */
     frame->uc_mcontext.pstate &= ~LLAM_LINUX_ARM64_NZCV_MASK;
-    memcpy(&frame->uc_sigmask, scheduler_mask, sizeof(uint64_t));
+    llam_arm64_frame_copy(&frame->uc_sigmask, scheduler_mask, sizeof(uint64_t));
     return 0;
 }
 
-static size_t llam_linux_arm64_sve_restore_size(const llam_linux_arm64_signal_layout_t *layout,
+static LLAM_NO_FIBER_SANITIZER size_t llam_linux_arm64_sve_restore_size(const llam_linux_arm64_signal_layout_t *layout,
                                                const llam_linux_arm64_async_machine_t *machine) {
     if (layout->sve_vl != machine->sve_vl || machine->sve_payload_size > sizeof(machine->sve)) return 0U;
     if (machine->sve_payload_size != 0U &&
@@ -193,19 +214,19 @@ static size_t llam_linux_arm64_sve_restore_size(const llam_linux_arm64_signal_la
     return llam_linux_arm64_sve_record_size(machine->sve_payload_size);
 }
 
-static void llam_linux_arm64_restore_sve(unsigned char *records, const llam_linux_arm64_signal_layout_t *layout,
+static LLAM_NO_FIBER_SANITIZER void llam_linux_arm64_restore_sve(unsigned char *records, const llam_linux_arm64_signal_layout_t *layout,
                                          const llam_linux_arm64_async_machine_t *machine, uint32_t size) {
     unsigned char *record = records + layout->sve_offset;
     if (size != layout->sve_record_size) {
         const size_t suffix_offset = layout->sve_offset + layout->sve_record_size;
         memmove(record + size, records + suffix_offset,
                 layout->terminator + LLAM_LINUX_ARM64_RECORD_ALIGN - suffix_offset);
-        memcpy(record + offsetof(struct _aarch64_ctx, size), &size, sizeof(size));
+        llam_arm64_frame_copy(record + offsetof(struct _aarch64_ctx, size), &size, sizeof(size));
     }
     if (machine->sve_payload_size == 0U) return;
-    memcpy(record + SVE_SIG_REGS_OFFSET, machine->sve, machine->sve_payload_size);
+    llam_arm64_frame_copy(record + SVE_SIG_REGS_OFFSET, machine->sve, machine->sve_payload_size);
     size_t end = SVE_SIG_REGS_OFFSET + machine->sve_payload_size;
-    memset(record + end, 0, size - end);
+    llam_arm64_frame_zero(record + end, size - end);
 }
 
 bool llam_linux_arm64_async_migration_compatible(
@@ -217,7 +238,7 @@ bool llam_linux_arm64_async_migration_compatible(
         ((machine->pstate ^ target_probe->pstate) & PSR_SSBS_BIT) == 0U;
 }
 
-int llam_linux_arm64_async_restore(ucontext_t *fresh_frame,
+LLAM_NO_FIBER_SANITIZER int llam_linux_arm64_async_restore(ucontext_t *fresh_frame,
                                  const llam_linux_arm64_async_machine_t *machine) {
     llam_linux_arm64_signal_layout_t layout;
     if (machine == NULL || !machine->valid) return EINVAL;
@@ -231,18 +252,18 @@ int llam_linux_arm64_async_restore(ucontext_t *fresh_frame,
 
     /* Complete validation precedes the first write. Keep every OS-owned field
      * and renew the native payload and kernel mask in the fresh frame. */
-    memcpy(fresh_frame->uc_mcontext.regs, machine->x, sizeof(machine->x));
+    llam_arm64_frame_copy(fresh_frame->uc_mcontext.regs, machine->x, sizeof(machine->x));
     fresh_frame->uc_mcontext.sp = machine->sp;
     fresh_frame->uc_mcontext.pc = machine->pc;
     /* Exact admitted G state, including SSBS; fresh gate state is not G state.
      * Native speculation policy must remain unchanged while Gs are saved. */
     fresh_frame->uc_mcontext.pstate = machine->pstate;
-    memcpy(&fresh_frame->uc_sigmask, &machine->signal_mask, sizeof(machine->signal_mask));
+    llam_arm64_frame_copy(&fresh_frame->uc_sigmask, &machine->signal_mask, sizeof(machine->signal_mask));
     unsigned char *records = fresh_frame->uc_mcontext.__reserved;
     unsigned char *fpsimd = records + layout.fpsimd_offset;
-    memcpy(fpsimd + 8U, &machine->fpsr, sizeof(machine->fpsr));
-    memcpy(fpsimd + 12U, &machine->fpcr, sizeof(machine->fpcr));
-    memcpy(fpsimd + 16U, machine->q, sizeof(machine->q));
+    llam_arm64_frame_copy(fpsimd + 8U, &machine->fpsr, sizeof(machine->fpsr));
+    llam_arm64_frame_copy(fpsimd + 12U, &machine->fpcr, sizeof(machine->fpcr));
+    llam_arm64_frame_copy(fpsimd + 16U, machine->q, sizeof(machine->q));
     if (layout.sve_record_size != 0U) llam_linux_arm64_restore_sve(records, &layout, machine, (uint32_t)sve_size);
     return 0;
 }

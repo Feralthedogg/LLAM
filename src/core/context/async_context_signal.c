@@ -43,7 +43,7 @@ static LLAM_NORETURN void llam_signal_uncertain(void) {
     _Exit(125);
 }
 
-static void llam_signal_handler(int signal_number, siginfo_t *info, void *opaque) {
+static LLAM_NO_FIBER_SANITIZER void llam_signal_handler(int signal_number, siginfo_t *info, void *opaque) {
     llam_async_signal_binding_t *binding = g_llam_signal_binding;
     int *error_location;
     int entry_errno;
@@ -72,26 +72,26 @@ int llam_async_signal_process_acquire(int *signal_number) {
     if (g_llam_signal_owner_refs == UINT_MAX) {
         error = EOVERFLOW;
     } else if (g_llam_signal_owner_refs != 0U) {
-        if (sigaction(g_llam_signal_reserved, NULL, &current) != 0 ||
+        if (llam_async_signal_action(g_llam_signal_reserved, NULL, &current) != 0 ||
             !llam_signal_action_is_ours(&current)) error = EBUSY;
     } else {
         action.sa_sigaction = llam_signal_handler;
         action.sa_flags = SA_SIGINFO | SA_ONSTACK | SA_RESTART;
         sigfillset(&action.sa_mask);
         for (int number = SIGRTMIN + 2; number <= SIGRTMAX; ++number) {
-            if ((unsigned)number > LLAM_ASYNC_SIGNAL_MASK_WORDS * 64U || sigaction(number, NULL, &current) != 0 ||
+            if ((unsigned)number > LLAM_ASYNC_SIGNAL_MASK_WORDS * 64U || llam_async_signal_action(number, NULL, &current) != 0 ||
                 current.sa_handler != SIG_DFL) continue;
             /* Owner mutex -> existing signal registry. Wait-set creation never
              * takes the owner mutex; no handler takes either ordinary lock. */
             if (llam_async_signal_claim_number(number) != 0) continue;
-            if (sigaction(number, &action, &previous) != 0) {
+            if (llam_async_signal_action(number, &action, &previous) != 0) {
                 llam_async_signal_release_number(number);
                 continue;
             }
             if (previous.sa_handler != SIG_DFL) {
                 /* Concurrent foreign disposition change is not ownership. */
-                if (sigaction(number, NULL, &current) == 0 && llam_signal_action_is_ours(&current)) {
-                    if (sigaction(number, &previous, NULL) != 0) llam_signal_uncertain();
+                if (llam_async_signal_action(number, NULL, &current) == 0 && llam_signal_action_is_ours(&current)) {
+                    if (llam_async_signal_action(number, &previous, NULL) != 0) llam_signal_uncertain();
                 }
                 llam_async_signal_release_number(number);
                 continue;
@@ -118,9 +118,9 @@ void llam_async_signal_process_release(int signal_number) {
         llam_signal_uncertain();
     }
     if (--g_llam_signal_owner_refs == 0U) {
-        if (sigaction(signal_number, NULL, &current) != 0) llam_signal_uncertain();
+        if (llam_async_signal_action(signal_number, NULL, &current) != 0) llam_signal_uncertain();
         if (llam_signal_action_is_ours(&current) &&
-            sigaction(signal_number, &g_llam_signal_previous, NULL) != 0) {
+            llam_async_signal_action(signal_number, &g_llam_signal_previous, NULL) != 0) {
             llam_signal_uncertain();
         }
         llam_async_signal_release_number(signal_number);
@@ -258,7 +258,7 @@ static int llam_signal_bind_current(void *opaque) {
     binding->incarnation = atomic_load_explicit(&binding->worker->binding_incarnation,
                                                 memory_order_acquire);
     if (!llam_worker_binding_live(binding->worker, binding->incarnation) ||
-        sigaction(binding->signal_number, NULL, &action) != 0 || !llam_signal_action_is_ours(&action)) {
+        llam_async_signal_action(binding->signal_number, NULL, &action) != 0 || !llam_signal_action_is_ours(&action)) {
         errno = ENOTSUP;
         return -1;
     }

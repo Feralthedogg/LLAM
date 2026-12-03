@@ -753,7 +753,7 @@ bool llam_legacy_lease_rollback_helper_locked(llam_shard_t *shard,
     return llam_legacy_lease_compose_or_restore(shard, &before);
 }
 
-bool llam_worker_binding_live(const llam_worker_t *worker, uint64_t incarnation) {
+LLAM_NO_FIBER_SANITIZER bool llam_worker_binding_live(const llam_worker_t *worker, uint64_t incarnation) {
     uint64_t worker_incarnation;
     uint64_t binding_incarnation;
 
@@ -972,7 +972,7 @@ void llam_worker_publish_active_g(llam_worker_t *worker, llam_task_t *task) {
 }
 
 /** @brief Load a worker's current execution publication. */
-llam_task_t *llam_worker_load_active_g(const llam_worker_t *worker) {
+LLAM_NO_FIBER_SANITIZER llam_task_t *llam_worker_load_active_g(const llam_worker_t *worker) {
     if (worker == NULL) {
         return NULL;
     }

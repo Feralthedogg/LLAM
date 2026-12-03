@@ -656,7 +656,7 @@ ARM_SAFE = re.compile(
     r"ldr|ldrb|ldrh|ldrsb|ldrsh|ldrsw|ldur|ldurb|ldurh|ldursb|ldursh|ldursw|"
     r"str|strb|strh|stur|sturb|sturh|ldp|ldpsw|stp|ldnp|stnp|ldar|ldarb|ldarh|ld1|st1|"
     r"stlr|stlrb|stlrh|ldadd[a-z]*|ldclr[a-z]*|ldeor[a-z]*|ldset[a-z]*|swp[a-z]*|cas[a-z]*|"
-    r"adr|adrp|b|b\.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|"
+    r"adr|adrp|b|b\.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|xpaci|"
     r"fadd|fsub|fmul|fdiv|fmax|fmin|fmaxnm|fminnm|fnmul|fabs|fneg|fsqrt|fmov|"
     r"fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnmadd|fnmsub|"
     r"dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|"
@@ -691,6 +691,7 @@ def qualified_instruction(mnemonic: str, operands: str, architecture: int,
         normalized = mnemonic.rsplit(".", 1)[0]
     pattern = ARM_SAFE if architecture == 2 else X86_SAFE
     require(pattern.fullmatch(normalized) is not None, f"unqualified final opcode: {mnemonic}")
+    require(normalized != "xpaci" or native_abi == 2, "pointer stripping requires the Darwin ARM64 profile")
     # Comments contain symbol names, which are not architectural operands.
     actual_operands = operands.split("<", 1)[0].split("#", 1)[0] if architecture == 1 else operands.split("<", 1)[0]
     require(FORBIDDEN_REGISTERS.search(actual_operands.lower()) is None,
@@ -714,7 +715,10 @@ def sanitizer_trap(mnemonic: str, operands: str, architecture: int) -> bool:
     if mnemonic != "brk":
         return False
     immediate = re.match(r"#(0x[0-9a-f]+|[0-9]+)(?:\s|$)", operands)
-    return immediate is not None and 0x5500 <= int(immediate[1], 0) <= 0x55ff
+    if immediate is None:
+        return False
+    value = int(immediate[1], 0)
+    return value == 1 or 0x5500 <= value <= 0x55ff
 
 
 def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], architecture: int,
@@ -766,7 +770,8 @@ def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
 
 
 def decode(path: Path, objdump: Path, architecture: int) -> dict[int, tuple[int, str, str]]:
-    result = subprocess.run([str(objdump), "--disassemble", "--print-imm-hex", str(path)],
+    features = ["--mattr=+pauth"] if architecture == 2 else []
+    result = subprocess.run([str(objdump), "--disassemble", "--print-imm-hex", *features, str(path)],
                             check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     instructions = {}
     for line in result.stdout.splitlines():

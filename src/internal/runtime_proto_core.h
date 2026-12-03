@@ -135,6 +135,8 @@ void llam_switch_task_to_task(llam_task_t *from, llam_task_t *to);
 #if LLAM_SANITIZER_FIBERS
 bool llam_sanitizer_fiber_task(const llam_task_t *task);
 void llam_sanitizer_fiber_switch_tasks(llam_task_t *from, llam_task_t *to);
+void llam_sanitizer_async_dispatch(llam_task_t *task, bool restore);
+void llam_sanitizer_async_arrival(llam_task_t *task);
 #endif
 #if LLAM_ASAN_FIBERS
 void llam_asan_fiber_enter_task(llam_task_t *task);

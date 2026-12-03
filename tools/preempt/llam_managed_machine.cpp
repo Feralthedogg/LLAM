@@ -174,7 +174,7 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "LDPSW(i|pre|post)|"
         "(LD1|ST1)i(8|16|32|64)(_POST)?|"
         "(LDAR|STLR)(B|H|W|X)|(LDADD|LDCLR|LDEOR|LDSET|SWP|CAS)(A|L|AL)?[BHWX]|"
-        "ADR|ADRP|B|Bcc|CB(NZ|Z)[WX]|TB(NZ|Z)[WX]|HINT|"
+        "ADR|ADRP|B|Bcc|CB(NZ|Z)[WX]|TB(NZ|Z)[WX]|HINT|XPACI|"
         "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN|FMAXNM|FMINNM|FNMUL)[SD]rr|"
         "(FABS|FNEG|FSQRT)[SD]r|FMOV[SD](r|i|0)|FMOV[WX][SD]r|FMOV[SD][WX]r|"
         "(FCMP|FCMPE)[SD](rr|ri)|(FCCMP|FCCMPE)[SD]rr|FCSEL[SD]rrr|FCVT[SD][SD]r|"
@@ -219,7 +219,7 @@ bool sanitizerTrap(const MachineInstr &MI, StringRef Name, bool Arm) {
     if (!Arm) return Name == "UBSAN_UD1";
     if (Name != "BRK" || !MI.getOperand(0).isImm()) return false;
     int64_t Immediate = MI.getOperand(0).getImm();
-    return Immediate >= 0x5500 && Immediate <= 0x55ff;
+    return Immediate == 1 || (Immediate >= 0x5500 && Immediate <= 0x55ff);
 }
 
 bool forbiddenRegister(const MachineInstr &MI, const TargetRegisterInfo &TRI,
@@ -321,7 +321,10 @@ public:
                             Name.contains("LDXP") || Name.contains("STXP"))) {
                     Failure = "live exclusive reservation";
                 }
-                if (MI.isInlineAsm() || forbiddenRegister(MI, TRI, Arm, T.isOSLinux())) Failure = Name.str();
+                // Darwin's returnaddress lowering strips pointer tags without
+                // reading an authentication key. Keep the opcode on that profile.
+                if (MI.isInlineAsm() || forbiddenRegister(MI, TRI, Arm, T.isOSLinux()) ||
+                    (Name == "XPACI" && !T.isOSDarwin())) Failure = Name.str();
                 if (MI.isCall()) {
                     const Function *Target = nullptr;
                     for (const MachineOperand &O : MI.operands()) {

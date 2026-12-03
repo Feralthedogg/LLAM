@@ -54,6 +54,10 @@ checks and from hardware-specific native asynchronous profile qualification.
 
 Use `scripts/verify_managed_ci.py` on a required-mode build to run the identical
 chain locally; see [managed C build and CI](../guides/managed-c.md#required-compiler-and-sdk-ci).
+The Linux and macOS managed integration jobs also use
+`scripts/test_managed_async_sanitizers.sh` to build matching instrumented
+runtimes and images. They require exact workload results, native capture and
+restore counts, and restored execution on a peer M.
 
 On hosts with a real admitted image, `test_managed_async_compiler_default`,
 `test_managed_async_compiler_default_global` and

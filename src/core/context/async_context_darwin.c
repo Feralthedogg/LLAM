@@ -21,6 +21,12 @@
 #if LLAM_PLATFORM_DARWIN && LLAM_ARCH_AARCH64 && defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
 #include <sys/sysctl.h>
 
+/* These Mach adapters can run while a target owns compiler-rt's locks.
+ * No sanitizer callback can execute between an owned suspend and resume. */
+#if LLAM_SANITIZER_FIBERS && defined(__clang__)
+#pragma clang attribute push (__attribute__((disable_sanitizer_instrumentation)), apply_to = function)
+#endif
+
 static pthread_once_t g_darwin_async_profile_once = PTHREAD_ONCE_INIT;
 static bool g_darwin_async_cpu_has_no_sme;
 
@@ -388,5 +394,9 @@ const llam_async_native_ops_t g_llam_darwin_async_ops = {
     .save_gate = llam_darwin_async_save_gate,
     .observe_sp = llam_darwin_runtime_observe_sp
 };
+
+#if LLAM_SANITIZER_FIBERS && defined(__clang__)
+#pragma clang attribute pop
+#endif
 
 #endif

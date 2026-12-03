@@ -809,7 +809,7 @@ int llam_managed_task_admit_local(llam_runtime_t *runtime, llam_task_fn entry,
     return result;
 }
 
-const llam_llpm2_range_t *llam_managed_catalog_find_safe(const llam_managed_catalog_t *catalog,
+LLAM_NO_FIBER_SANITIZER const llam_llpm2_range_t *llam_managed_catalog_find_safe(const llam_managed_catalog_t *catalog,
                                                         uintptr_t pc) {
     if (catalog == NULL) return NULL;
     size_t low = 0U, high = catalog->index.safe_count;

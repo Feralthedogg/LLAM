@@ -171,7 +171,8 @@ Decoder::Decoder(const Image &image) : arm(image.arch == LLAM_PREEMPT_METADATA_A
     MCTargetOptions options;
     registers.reset(target->createMCRegInfo(triple));
     assembly.reset(target->createMCAsmInfo(*registers, triple, options));
-    subtarget.reset(target->createMCSubtargetInfo(triple, "", arm ? "+lse" : ""));
+    const StringRef features = !arm ? "" : abi == LLAM_LLPM2_ABI_DARWIN ? "+lse,+pauth" : "+lse";
+    subtarget.reset(target->createMCSubtargetInfo(triple, "", features));
     opcodes.reset(target->createMCInstrInfo());
     analysis.reset(target->createMCInstrAnalysis(opcodes.get()));
     context = std::make_unique<MCContext>(triple, *assembly, *registers, *subtarget);
@@ -255,6 +256,7 @@ bool Decoder::ordinary(StringRef mnemonic, const MCInst &inst, bool locked) {
         if (!lockable.match(mnemonic) || !opcodes->get(inst.getOpcode()).mayStore()) return false;
     }
     if (arm) {
+        if (mnemonic == "xpaci" && abi != LLAM_LLPM2_ABI_DARWIN) return false;
         auto [base, suffix] = mnemonic.split('.');
         static constexpr StringRef lanes[] = {"8b", "16b", "4h", "8h", "2s", "4s", "1d", "2d"};
         static constexpr StringRef laneMoves[] = {"mov", "ins", "dup", "umov", "smov", "ld1", "st1"};
@@ -286,7 +288,8 @@ Instruction Decoder::describe(const MCInst &inst, StringRef encoding, uint64_t p
     const StringRef operands = text.drop_front(mnemonic.size()).trim();
     const auto opcode = opcodes->getName(inst.getOpcode());
     const uint32_t word = arm ? read<uint32_t>(encoding, 0) : 0;
-    const bool trap = arm ? opcode == "BRK" && ((word >> 5) & 0xff00U) == 0x5500U
+    const uint32_t armImmediate = (word >> 5) & 0xffffU;
+    const bool trap = arm ? opcode == "BRK" && (armImmediate == 1 || (armImmediate & 0xff00U) == 0x5500U)
                           : (mnemonic == "ud1" || mnemonic == "ud1l");
     Instruction info;
     info.size = static_cast<uint8_t>(encoding.size());

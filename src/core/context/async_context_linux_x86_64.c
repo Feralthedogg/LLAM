@@ -419,7 +419,7 @@ static llam_async_preempt_state_t *llam_async_worker_state(llam_worker_t *worker
                           : NULL;
 }
 
-bool llam_async_preempt_drain_service_needed(const llam_runtime_t *runtime) {
+LLAM_NO_FIBER_SANITIZER bool llam_async_preempt_drain_service_needed(const llam_runtime_t *runtime) {
     llam_async_runtime_control_t *control;
 
     if (runtime == NULL ||
@@ -765,7 +765,7 @@ llam_task_t *llam_async_preempt_take_ready(llam_shard_t *shard, bool fallback) {
     return task;
 }
 
-static bool llam_async_on_task_stack(const llam_task_t *task, uintptr_t sp) {
+static LLAM_NO_FIBER_SANITIZER bool llam_async_on_task_stack(const llam_task_t *task, uintptr_t sp) {
     uintptr_t bottom;
 
     if (task == NULL || task->stack_base == NULL || task->stack_size == 0U) {
@@ -775,7 +775,7 @@ static bool llam_async_on_task_stack(const llam_task_t *task, uintptr_t sp) {
     return sp >= bottom && sp - bottom < task->stack_size;
 }
 
-static uint32_t llam_async_load_u32(const unsigned char *source) {
+static LLAM_NO_FIBER_SANITIZER uint32_t llam_async_load_u32(const unsigned char *source) {
     uint32_t value = 0U;
     unsigned i;
 
@@ -785,7 +785,7 @@ static uint32_t llam_async_load_u32(const unsigned char *source) {
     return value;
 }
 
-static uint64_t llam_async_load_u64(const unsigned char *source) {
+static LLAM_NO_FIBER_SANITIZER uint64_t llam_async_load_u64(const unsigned char *source) {
     uint64_t value = 0U;
     unsigned i;
 
@@ -795,7 +795,7 @@ static uint64_t llam_async_load_u64(const unsigned char *source) {
     return value;
 }
 
-static void llam_async_copy_bytes(unsigned char *destination,
+static LLAM_NO_FIBER_SANITIZER void llam_async_copy_bytes(unsigned char *destination,
                                   const unsigned char *source,
                                   size_t count) {
     size_t i;
@@ -913,7 +913,7 @@ void llam_async_preempt_run_end(llam_runtime_t *runtime) {
     }
 }
 
-static bool llam_async_pc_is_registered(const llam_runtime_t *runtime,
+static LLAM_NO_FIBER_SANITIZER bool llam_async_pc_is_registered(const llam_runtime_t *runtime,
                                         uintptr_t pc) {
     size_t i;
 
@@ -935,7 +935,7 @@ static bool llam_async_pc_is_registered(const llam_runtime_t *runtime,
  * reentry, but does not grant a new capture request. Manual safe-range authors
  * must exclude host/foreign callbacks as well as native-affine call scopes.
  */
-static bool llam_async_observe_restore(llam_async_preempt_state_t *state,
+static LLAM_NO_FIBER_SANITIZER bool llam_async_observe_restore(llam_async_preempt_state_t *state,
                                        const ucontext_t *context) {
     llam_async_capsule_t *capsule = (llam_async_capsule_t *)atomic_load_explicit(
         &state->pending_restore, memory_order_acquire);
@@ -972,7 +972,7 @@ static bool llam_async_observe_restore(llam_async_preempt_state_t *state,
     return true;
 }
 
-static llam_async_capsule_t *llam_async_claim_capsule(llam_task_t *task) {
+static LLAM_NO_FIBER_SANITIZER llam_async_capsule_t *llam_async_claim_capsule(llam_task_t *task) {
     llam_async_task_state_t *storage = task != NULL ? task->async_preempt_task : NULL;
     unsigned i;
 
@@ -1095,7 +1095,7 @@ static int llam_async_append_ranges_locked(
     return 0;
 }
 
-static bool llam_async_capture_xstate(llam_async_preempt_state_t *state,
+static LLAM_NO_FIBER_SANITIZER bool llam_async_capture_xstate(llam_async_preempt_state_t *state,
                                      const ucontext_t *context) {
     const unsigned char *source;
     unsigned char *destination;
@@ -1197,7 +1197,7 @@ bool llam_async_preempt_test_capture_xstate(llam_async_preempt_state_t *state,
 }
 #endif
 
-static bool llam_async_signal_frame_supported(const ucontext_t *context) {
+static LLAM_NO_FIBER_SANITIZER bool llam_async_signal_frame_supported(const ucontext_t *context) {
     uint64_t segments = (uint64_t)context->uc_mcontext.gregs[REG_CSGSFS];
 
     /*
@@ -1216,7 +1216,7 @@ bool llam_async_preempt_test_frame_supported(const void *context) {
 }
 #endif
 
-static void llam_async_capture_gregs(llam_async_preempt_context_t *capture,
+static LLAM_NO_FIBER_SANITIZER void llam_async_capture_gregs(llam_async_preempt_context_t *capture,
                                      const ucontext_t *context) {
     const greg_t *registers = context->uc_mcontext.gregs;
 
@@ -1240,7 +1240,7 @@ static void llam_async_capture_gregs(llam_async_preempt_context_t *capture,
     capture->rflags = (uint64_t)registers[REG_EFL];
 }
 
-static void llam_async_capture_defer(llam_async_preempt_state_t *state,
+static LLAM_NO_FIBER_SANITIZER void llam_async_capture_defer(llam_async_preempt_state_t *state,
                                      llam_task_t *current_task,
                                      bool stale,
                                      unsigned reason,
@@ -1270,7 +1270,7 @@ static void llam_async_capture_defer(llam_async_preempt_state_t *state,
     }
 }
 
-static void llam_async_preempt_signal_handler(int signo,
+static LLAM_NO_FIBER_SANITIZER void llam_async_preempt_signal_handler(int signo,
                                               siginfo_t *info,
                                               void *opaque_context) {
     llam_worker_t *worker = g_llam_tls_worker;
@@ -1481,7 +1481,7 @@ static int llam_async_install_signal_locked(int *out_signal) {
         struct sigaction installed_previous_action;
         struct sigaction installed_action;
 
-        if (sigaction(signo, NULL, &current_action) != 0 ||
+        if (llam_async_signal_action(signo, NULL, &current_action) != 0 ||
             current_action.sa_handler != SIG_DFL) {
             continue;
         }
@@ -1490,7 +1490,7 @@ static int llam_async_install_signal_locked(int *out_signal) {
         if (llam_async_signal_claim_number(signo) != 0) continue;
         sigemptyset(&action.sa_mask);
         (void)sigaddset(&action.sa_mask, signo);
-        if (sigaction(signo, &action, &installed_previous_action) != 0) {
+        if (llam_async_signal_action(signo, &action, &installed_previous_action) != 0) {
             int saved_error = errno;
             llam_async_signal_release_number(signo);
             errno = saved_error;
@@ -1501,10 +1501,10 @@ static int llam_async_install_signal_locked(int *out_signal) {
             /* Preserve an observed foreign action if ours is still installed.
              * This is not a sigaction CAS; concurrent foreign mutation is outside
              * the profile, including between the query and this rollback. */
-            if (sigaction(signo, NULL, &installed_action) != 0) _Exit(125);
+            if (llam_async_signal_action(signo, NULL, &installed_action) != 0) _Exit(125);
             if ((installed_action.sa_flags & SA_SIGINFO) != 0 &&
                 installed_action.sa_sigaction == llam_async_preempt_signal_handler &&
-                sigaction(signo, &installed_previous_action, NULL) != 0) {
+                llam_async_signal_action(signo, &installed_previous_action, NULL) != 0) {
                 /* Do not release a claim with our uncertain handler installed. */
                 _Exit(125);
             }
@@ -1980,10 +1980,8 @@ static int llam_async_preempt_enable_configured(llam_runtime_t *runtime, bool pr
         errno = EBUSY;
         goto unlock;
     }
-#if defined(LLAM_TSAN_BUILD)
-    /* TSan can defer asynchronous handlers and pass a copied ucontext. Writes
-     * to that copy cannot redirect the kernel's sigreturn. Refuse preparation
-     * before publishing handlers, capsules or any user dispatch. */
+#if defined(LLAM_TSAN_BUILD) && !LLAM_TSAN_FIBERS
+    /* A native TSan continuation requires compiler-rt fiber tracking. */
     capability_failure = LLAM_PREEMPT_FAILURE_CONTEXT_UNSUPPORTED;
     errno = ENOTSUP;
     goto unlock;
@@ -2188,10 +2186,10 @@ void llam_async_preempt_shutdown_runtime(llam_runtime_t *runtime) {
         signo = atomic_load_explicit(&g_llam_async_preempt_signal,
                                      memory_order_relaxed);
         if (g_llam_async_preempt_action_installed && signo > 0) {
-            if (sigaction(signo, NULL, &current_action) != 0) _Exit(125);
+            if (llam_async_signal_action(signo, NULL, &current_action) != 0) _Exit(125);
             if ((current_action.sa_flags & SA_SIGINFO) != 0 &&
                 current_action.sa_sigaction == llam_async_preempt_signal_handler &&
-                sigaction(signo, &g_llam_async_preempt_previous_action, NULL) != 0) {
+                llam_async_signal_action(signo, &g_llam_async_preempt_previous_action, NULL) != 0) {
                 _Exit(125);
             }
             llam_async_signal_release_number(signo);
@@ -2998,7 +2996,7 @@ void llam_async_preempt_scheduler_return(llam_shard_t *shard, llam_task_t *task)
                           memory_order_release);
 }
 
-void llam_async_preempt_trampoline_c(void *opaque_state) {
+LLAM_NO_FIBER_SANITIZER void llam_async_preempt_trampoline_c(void *opaque_state) {
     llam_async_preempt_state_t *state = opaque_state;
     llam_async_worker_bridge_t *bridge;
     llam_async_capsule_t *capsule;
@@ -3022,7 +3020,7 @@ void llam_async_preempt_trampoline_c(void *opaque_state) {
 }
 
 /* Entered on an M-owned stack with its scheduler continuation already saved. */
-LLAM_NORETURN void llam_async_preempt_restore_c(void *opaque_state) {
+LLAM_NORETURN LLAM_NO_FIBER_SANITIZER void llam_async_preempt_restore_c(void *opaque_state) {
     llam_async_preempt_state_t *state = opaque_state;
     llam_async_worker_bridge_t *bridge = state->bridge_storage;
     llam_async_capsule_t *capsule = (llam_async_capsule_t *)atomic_load_explicit(
@@ -3053,9 +3051,22 @@ LLAM_NORETURN void llam_async_preempt_restore_c(void *opaque_state) {
     memcpy(&context->uc_sigmask, &capsule->signal_mask, sizeof(capsule->signal_mask));
     memcpy(bridge->restore_xstate, capsule->xstate_area, capsule->xstate_bytes);
     context->uc_mcontext.fpregs = bridge->restore_xstate;
+#if LLAM_SANITIZER_FIBERS
+    llam_sanitizer_async_dispatch(capsule->task, true);
+#endif
     errno = capsule->saved_errno;
     /* No READY retry after this point: an ambiguous restore failure is fatal. */
     llam_async_preempt_restore(&bridge->restore_frame);
+}
+
+static LLAM_NO_FIBER_SANITIZER void llam_async_preempt_enter_resume(
+    llam_ctx_t *scheduler, const llam_ctx_t *resume, llam_task_t *task) {
+    llam_ctx_switch(scheduler, resume);
+#if LLAM_SANITIZER_FIBERS
+    llam_sanitizer_async_arrival(task);
+#else
+    (void)task;
+#endif
 }
 
 bool llam_async_preempt_resume_task(llam_ctx_t *scheduler_ctx, llam_task_t *task) {
@@ -3123,7 +3134,7 @@ bool llam_async_preempt_resume_task(llam_ctx_t *scheduler_ctx, llam_task_t *task
     bridge->resume_context.r12 = (uint64_t)(uintptr_t)state;
     atomic_fetch_add_explicit(&g_llam_tls_shard->metrics.async_preempt_resumes,
                               1U, memory_order_relaxed);
-    llam_ctx_switch(scheduler_ctx, &bridge->resume_context);
+    llam_async_preempt_enter_resume(scheduler_ctx, &bridge->resume_context, task);
     /*
      * The restore bridge cannot return here. This return is a scheduler-entry
      * witness after this G's user execution or a new capture/landing. Direct

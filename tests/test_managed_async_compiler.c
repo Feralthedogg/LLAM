@@ -291,6 +291,15 @@ int main(int argc, char **argv) {
     void *module = NULL;
     int result = 1;
 
+#if LLAM_SANITIZER_FIBERS
+    /* Each memory access now crosses a compiler-rt guard. Keep the exact
+     * result check and make task completion depend on the no-yield observer. */
+    for (unsigned i = 0U; i < 2U; ++i) {
+        work[i].iterations = 250000U;
+        work[i].await_observer = 1U;
+    }
+#endif
+
     if (argc != 2 && !affine && !default_runtime && !default_global && !migration) return 2;
 #if !LLAM_ASYNC_CONTEXT_MIGRATION
     if (migration) return 77;

@@ -130,7 +130,7 @@ struct llam_shared_control {
     llam_task_t *ready_head;
     llam_task_t *ready_tail;
     atomic_uint ready_depth;
-    bool prefer_origin;
+    atomic_bool prefer_origin;
     atomic_uint retire_depth;
     atomic_uint finalizer_depth;
     atomic_uint execution_debt;
@@ -237,13 +237,13 @@ static llam_shared_control_t *llam_shared_task_control(const llam_task_t *task) 
     return atomic_load_explicit(&capsule->origin, memory_order_acquire);
 }
 
-static llam_shard_t *llam_shared_shard(llam_shared_control_t *control) {
+static LLAM_NO_FIBER_SANITIZER llam_shard_t *llam_shared_shard(llam_shared_control_t *control) {
     llam_processor_t *processor = atomic_load_explicit(&control->worker->current_p, memory_order_acquire);
     return processor != NULL ? processor->compat_shard : control->worker->compat_shard;
 }
 
 #if defined(LLAM_ENABLE_TEST_HOOKS) || defined(LLAM_ENABLE_ASYNC_PROFILE)
-static void llam_shared_event_record(llam_shared_control_t *control, unsigned kind,
+static LLAM_NO_FIBER_SANITIZER void llam_shared_event_record(llam_shared_control_t *control, unsigned kind,
                                       const llam_shared_bank_t *bank,
                                       uint64_t pstate_before, uint64_t pstate_after,
                                       uint64_t observed_ns) {
@@ -330,7 +330,7 @@ void llam_async_shared_rearm_native_signals(llam_worker_t *worker) {
 }
 #endif
 
-static uintptr_t llam_shared_scheduler_sp(const llam_ctx_t *context) {
+static LLAM_NO_FIBER_SANITIZER uintptr_t llam_shared_scheduler_sp(const llam_ctx_t *context) {
 #if LLAM_ARCH_AARCH64
     return (uintptr_t)context->sp;
 #else
@@ -348,7 +348,7 @@ static bool llam_shared_scheduler_compatible(const llam_ctx_t *context) {
 #endif
 }
 
-static bool llam_shared_pc_allowed(const llam_shared_control_t *control,
+static LLAM_NO_FIBER_SANITIZER bool llam_shared_pc_allowed(const llam_shared_control_t *control,
                                     const llam_task_t *task, uintptr_t pc,
                                     uintptr_t *begin, uintptr_t *end) {
     const llam_runtime_t *runtime = control->runtime;
@@ -370,7 +370,7 @@ static bool llam_shared_pc_allowed(const llam_shared_control_t *control,
     return false;
 }
 
-static bool llam_shared_on_stack(const llam_task_t *task, uintptr_t sp) {
+static LLAM_NO_FIBER_SANITIZER bool llam_shared_on_stack(const llam_task_t *task, uintptr_t sp) {
     uintptr_t low = (uintptr_t)task->stack_base;
     return low != 0U && sp >= low && sp - low < task->stack_size &&
            (sp & (LLAM_ARCH_AARCH64 ? 15U : 7U)) == 0U;
@@ -440,7 +440,7 @@ static void llam_shared_wait_dispatch_service_locked(llam_shared_control_t *cont
 
 /* Native target is stopped, runtime locks are NOT held. Only immutable or
  * atomically published dispatch provenance is inspected in this transaction. */
-static bool llam_shared_stopped_tuple(llam_shared_control_t *control,
+static LLAM_NO_FIBER_SANITIZER bool llam_shared_stopped_tuple(llam_shared_control_t *control,
                                        const llam_shared_bank_t *bank, bool restoring) {
     llam_worker_t *worker = control->worker;
     llam_task_t *task = bank->task;
@@ -470,7 +470,7 @@ static bool llam_shared_stopped_tuple(llam_shared_control_t *control,
 #if LLAM_ASYNC_CONTEXT_SIGNAL
 /* Runs only after the stamped request has been claimed. Its pre-existing
  * operation owns the G/bank/binding; no ordinary gate is acquired here. */
-static bool llam_shared_signal_identity(const llam_async_signal_request_t *request,
+static LLAM_NO_FIBER_SANITIZER bool llam_shared_signal_identity(const llam_async_signal_request_t *request,
                                         const llam_shared_control_t *control,
                                         const llam_shared_bank_t *bank) {
     return request->runtime_run == control->run_generation &&
@@ -478,7 +478,7 @@ static bool llam_shared_signal_identity(const llam_async_signal_request_t *reque
            request->bank_generation != 0U && request->bank_generation == bank->generation;
 }
 
-int llam_async_shared_signal_handle(llam_async_signal_binding_t *binding,
+LLAM_NO_FIBER_SANITIZER int llam_async_shared_signal_handle(llam_async_signal_binding_t *binding,
                                    ucontext_t *frame, int entry_errno) {
     uintptr_t signal_low = (uintptr_t)binding->worker->signal_stack;
     uintptr_t signal_high = signal_low + binding->worker->signal_stack_size;
@@ -772,6 +772,7 @@ static int llam_shared_prepare(llam_runtime_t *runtime) {
         atomic_init(&control->binding_ops, 0U);
         atomic_init(&control->retire_depth, 0U);
         atomic_init(&control->ready_depth, 0U);
+        atomic_init(&control->prefer_origin, false);
         atomic_init(&control->finalizer_depth, 0U);
         atomic_init(&control->execution_debt, 0U);
         atomic_init(&control->requests, 0U);
@@ -1286,7 +1287,9 @@ static void llam_shared_dequeue_ready_locked(llam_shared_control_t *control, lla
     task->queue_next = NULL;
     task->queue_prev = NULL;
     capsule->enqueued = false;
-    control->prefer_origin = false;
+    /* A peer can dequeue under the group lock while the origin reads the
+     * preference outside it. The hint does not publish queue state. */
+    atomic_store_explicit(&control->prefer_origin, false, memory_order_relaxed);
     atomic_store_explicit(&control->ready_depth, depth - 1U, memory_order_release);
 }
 
@@ -1379,8 +1382,8 @@ llam_task_t *llam_async_preempt_take_ready(llam_shard_t *shard, bool fallback) {
         return NULL;
 #endif
     }
-    if (!fallback && !control->prefer_origin) {
-        control->prefer_origin = true;
+    if (!fallback && !atomic_load_explicit(&control->prefer_origin, memory_order_relaxed)) {
+        atomic_store_explicit(&control->prefer_origin, true, memory_order_relaxed);
         return NULL;
     }
     llam_shared_lock(control);
@@ -1472,6 +1475,19 @@ static __attribute__((noinline)) void llam_shared_before_dispatch(llam_shared_co
         llam_shared_uncertain();
 }
 
+static LLAM_NO_FIBER_SANITIZER void llam_shared_enter_context(
+    llam_shared_control_t *control, llam_shared_bank_t *bank, llam_ctx_t *scheduler, llam_task_t *task) {
+#if LLAM_SANITIZER_FIBERS
+    llam_sanitizer_async_dispatch(task, bank != NULL);
+    llam_task_restore_errno(task);
+#endif
+    if (bank != NULL) control->ops->save_gate(scheduler, &bank->phase);
+    else llam_ctx_switch(scheduler, &task->ctx);
+#if LLAM_SANITIZER_FIBERS
+    llam_sanitizer_async_arrival(task);
+#endif
+}
+
 /* Keep bank/transaction work out of the ordinary cooperative save frame. */
 static __attribute__((noinline)) bool llam_shared_resume(llam_shared_control_t *control, llam_shared_capsule_t *capsule,
                                  llam_ctx_t *scheduler, llam_task_t *task) {
@@ -1493,7 +1509,7 @@ static __attribute__((noinline)) bool llam_shared_resume(llam_shared_control_t *
     atomic_store_explicit(&control->urgent_service, true, memory_order_release);
     llam_shared_unlock(control);
     llam_shared_notify_controller(control);
-    control->ops->save_gate(scheduler, &bank->phase);
+    llam_shared_enter_context(control, bank, scheduler, task);
     return true; /* Only a genuine G→M return can reach this live native frame. */
 }
 
@@ -1593,7 +1609,7 @@ void llam_async_shared_switch_scheduler_to_task(llam_ctx_t *scheduler,
 #endif
     llam_task_restore_errno(task);
     if (capsule->ready == NULL || !llam_shared_resume(control, capsule, scheduler, task))
-        llam_ctx_switch(scheduler, &task->ctx);
+        llam_shared_enter_context(control, NULL, scheduler, task);
     if (!portable_mask || atomic_load_explicit(&control->native_return_active, memory_order_acquire))
         llam_shared_arrival(control, capsule, task, portable_mask);
 }
@@ -2337,7 +2353,8 @@ int llam_async_shared_test_capture_admission(llam_task_t *task) {
 #endif
 
 #if !LLAM_ASYNC_CONTEXT_SIGNAL
-static void llam_shared_native_transaction(
+/* Suspended targets can own compiler-rt locks even on a capture refusal. */
+static LLAM_NO_FIBER_SANITIZER void llam_shared_native_transaction(
     llam_shared_control_t *control, llam_shared_bank_t *bank, enum llam_shared_action action) {
     llam_shard_t *shard = llam_shared_shard(control);
     void *snapshot = action == LLAM_SHARED_CAPTURE ? bank->native : control->probe_context;

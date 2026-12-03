@@ -23,7 +23,7 @@ fi
 
 stage="$1"
 target="${2:-}"
-version="${LLAM_VERSION:-3.0.0}"
+version="${LLAM_VERSION:-3.0.1}"
 package_major="${version%%.*}"
 preempt_tooling="${LLAM_PREEMPT_TOOLING:-off}"
 

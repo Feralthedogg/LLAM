@@ -79,6 +79,14 @@ def repin_sdk(cavo: Path, llam: Path, llvm: Path, ref: str) -> str:
         raise ValueError("Cavo integration needs an LLVM 23.1 SDK")
     source = cavo / "compiler/src/native/sdk.rs"
     text = source.read_text(encoding="utf-8")
+    cmake = (llam / "CMakeLists.txt").read_text(encoding="utf-8")
+    product = re.search(r"^project\(llam VERSION ([0-9]+\.[0-9]+\.[0-9]+) ", cmake, re.MULTILINE)
+    if product is None:
+        raise ValueError("LLAM release version is missing")
+    text = replace_once(text, r'^pub const LLAM_RELEASE: &str = "[0-9.]+";',
+                        f'pub const LLAM_RELEASE: &str = "{product[1]}";')
+    text = replace_once(text, r'^pub const LLAM_SDK_DIRECTORY: &str = "[^"\n]+";',
+                        f'pub const LLAM_SDK_DIRECTORY: &str = "llam-{product[1]}-{revision[:8]}";')
     text = replace_once(text, r'^pub const LLAM_REVISION: &str = "[0-9a-f]{40}";',
                         f'pub const LLAM_REVISION: &str = "{revision}";')
     llvm_pin = (

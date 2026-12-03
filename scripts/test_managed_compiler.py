@@ -219,7 +219,7 @@ class ManagedCompilerTests(unittest.TestCase):
 
     def test_link_transforms_and_foreign_plugins_are_refused(self) -> None:
         for flag in ("-flto=auto", "-ffunction-sections", "-fpass-plugin=other.so", "-Wl,--icf=all",
-                     "-Wl,--gc-sections", "-Wl,-dead_strip", "-fsanitize=thread", "@options.rsp"):
+                     "-Wl,--gc-sections", "-Wl,-dead_strip", "-fsanitize=hwaddress", "@options.rsp"):
             with self.subTest(flag=flag):
                 output = self.work / "refused.o"
                 result = self.driver("-c", str(ROOT / "tests/fixtures/managed/kernels.c"), flag, "-o", str(output))

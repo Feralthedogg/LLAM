@@ -20,7 +20,7 @@ if(CMAKE_SYSTEM_NAME MATCHES "^(FreeBSD|OpenBSD|NetBSD|DragonFly)$" OR
     message(FATAL_ERROR "BSD support ended in LLAM 3.0.0; use versioned 2.x sources/tooling for legacy BSD builds.")
 endif()
 
-project(llam VERSION 3.0.0 LANGUAGES C ASM)
+project(llam VERSION 3.0.1 LANGUAGES C ASM)
 
 set(LLAM_ABI_VERSION_MAJOR 2)
 set(LLAM_ABI_VERSION_MINOR 7)

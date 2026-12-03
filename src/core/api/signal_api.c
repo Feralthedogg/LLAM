@@ -34,6 +34,9 @@
 #if LLAM_PLATFORM_POSIX
 #include <signal.h>
 #endif
+#if LLAM_PLATFORM_LINUX && LLAM_TSAN_FIBERS
+#include <dlfcn.h>
+#endif
 
 #define LLAM_SIGNAL_PUBLIC_INITIAL_CAPACITY 16U
 #define LLAM_SIGNAL_WAIT_SLICE_NS 50000000ULL
@@ -73,6 +76,30 @@ static llam_public_slot_table_t g_llam_signal_public_slots;
 static unsigned g_llam_signal_refs[LLAM_SIGNAL_MAX_SIGNO];
 #if defined(LLAM_EXPERIMENTAL_ASYNC_PREEMPT)
 static bool g_llam_signal_handler_claim[LLAM_SIGNAL_MAX_SIGNO];
+
+#if LLAM_TSAN_FIBERS && LLAM_PLATFORM_LINUX
+typedef int (*llam_native_sigaction_fn)(int, const struct sigaction *, struct sigaction *);
+static llam_native_sigaction_fn g_llam_native_sigaction;
+static pthread_once_t g_llam_native_sigaction_once = PTHREAD_ONCE_INIT;
+
+static void llam_find_native_sigaction(void) {
+    /* TSan may defer an intercepted application handler and supply a copied
+     * context. Only LLAM's reserved preemption signal uses the kernel-owned
+     * frame directly; application handlers keep normal TSan interception. */
+    void *address = dlsym(RTLD_NEXT, "sigaction");
+    _Static_assert(sizeof(g_llam_native_sigaction) == sizeof(address), "POSIX function pointer size");
+    memcpy(&g_llam_native_sigaction, &address, sizeof(address));
+}
+
+int llam_async_signal_action(int number, const struct sigaction *action, struct sigaction *previous) {
+    if (pthread_once(&g_llam_native_sigaction_once, llam_find_native_sigaction) != 0 ||
+        g_llam_native_sigaction == NULL || g_llam_native_sigaction == sigaction) {
+        errno = ENOTSUP;
+        return -1;
+    }
+    return g_llam_native_sigaction(number, action, previous);
+}
+#endif
 
 int llam_async_signal_claim_number(int signal_number) {
     int error = 0;

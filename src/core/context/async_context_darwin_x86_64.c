@@ -22,6 +22,12 @@
 #include <cpuid.h>
 #include <sys/sysctl.h>
 
+/* These Mach adapters can run while a target owns compiler-rt's locks.
+ * No sanitizer callback can execute between an owned suspend and resume. */
+#if LLAM_SANITIZER_FIBERS && defined(__clang__)
+#pragma clang attribute push (__attribute__((disable_sanitizer_instrumentation)), apply_to = function)
+#endif
+
 _Static_assert(ATOMIC_INT_LOCK_FREE == 2, "native gate publication must be lock-free");
 _Static_assert(offsetof(x86_avx_state64_t, __fpu_ymmh0) >= sizeof(x86_float_state64_t),
                "Mach AVX state must contain the complete legacy FP state");
@@ -165,7 +171,12 @@ static bool native_profile(const llam_darwin_x86_async_binding_t *binding) {
 int llam_darwin_x86_async_read(llam_darwin_x86_async_binding_t *binding,
                                 llam_darwin_x86_async_machine_t *out) {
     if (binding == NULL || !binding->suspended || binding->mutated || out == NULL) return refused(EINVAL);
+#if LLAM_SANITIZER_FIBERS
+    volatile unsigned char *raw = (void *)out;
+    for (size_t i = 0; i < sizeof(*out); ++i) raw[i] = 0;
+#else
     memset(out, 0, sizeof(*out));
+#endif
     mach_msg_type_number_t general_count = x86_THREAD_STATE64_COUNT;
     mach_msg_type_number_t floating_count = binding->floating_count;
     if (!native_profile(binding) ||
@@ -284,4 +295,8 @@ const llam_async_native_ops_t g_llam_darwin_async_ops = {
     .save_gate = llam_darwin_x86_async_save_gate, .observe_sp = native_observe_sp
 };
 #endif
+#if LLAM_SANITIZER_FIBERS && defined(__clang__)
+#pragma clang attribute pop
+#endif
+
 #endif

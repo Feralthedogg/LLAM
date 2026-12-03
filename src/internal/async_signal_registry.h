@@ -24,6 +24,11 @@
  * once after rollback or final disposition teardown. Never call in a handler. */
 int llam_async_signal_claim_number(int signal_number);
 void llam_async_signal_release_number(int signal_number);
+#if LLAM_TSAN_FIBERS && LLAM_PLATFORM_LINUX
+int llam_async_signal_action(int number, const struct sigaction *action, struct sigaction *previous);
+#else
+#define llam_async_signal_action sigaction
+#endif
 #endif
 
 #endif

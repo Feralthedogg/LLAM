@@ -34,7 +34,8 @@ from managed_verify import VerificationError, installed_verifier, require, run_n
 LTO_FLAGS = {"-flto": "full", "-flto=full": "full", "-flto=thin": "thin"}
 UBSAN_TRAP = {"-fsanitize=undefined", "-fsanitize-trap=undefined"}
 UBSAN_REPORT = {"-fsanitize=undefined", "-fsanitize-minimal-runtime", "-fno-sanitize-recover=all"}
-SANITIZER_FLAGS = UBSAN_TRAP | UBSAN_REPORT
+FIBER_SANITIZER_FLAGS = {"-fsanitize=address", "-fsanitize=thread"}
+SANITIZER_FLAGS = UBSAN_TRAP | UBSAN_REPORT | FIBER_SANITIZER_FLAGS
 SAFE_ICF_FLAG = "-Wl,--icf=safe"
 
 
@@ -59,8 +60,9 @@ def validate_driver_flags(arguments: list[str]) -> None:
                            r"--icf|--gc-sections|-dead_strip|--emit-relocs|--relax|--section-start|"
                            r"-order_file|--symbol-ordering-file|--script|-T,|--defsym|--wrap)")
     profile = SANITIZER_FLAGS.intersection(arguments)
-    require(not profile or profile == UBSAN_TRAP or profile == UBSAN_REPORT,
-            "managed UBSan requires trap mode or the fatal minimal runtime")
+    require(not profile or profile == UBSAN_TRAP or profile == UBSAN_REPORT
+            or (len(profile) == 1 and profile <= FIBER_SANITIZER_FLAGS),
+            "select one managed sanitizer profile; UBSan requires trap or the fatal minimal runtime")
     qualified = LTO_FLAGS.keys() | SANITIZER_FLAGS | {SAFE_ICF_FLAG}
     require(not any(forbidden.search(arg) for arg in arguments if arg not in qualified),
             "instrumentation, section rewriting, interposition and link folding require another qualified profile")
@@ -234,10 +236,22 @@ def llvm_tool(inv: Invocation, name: str) -> Path:
 
 
 def compile_source(inv: Invocation, source: Path, ir: Path, profile: list[str], env: dict[str, str]) -> None:
-    action = ["-c", "-flto=" + inv.lto] if inv.lto else ["-S", "-fpass-plugin=" + str(inv.plugin)]
+    fiber_sanitizer = FIBER_SANITIZER_FLAGS.intersection(inv.compile_flags)
+    raw = ir.with_suffix(".instrumented.ll") if fiber_sanitizer else ir
+    if fiber_sanitizer:
+        action = ["-S"]
+        if "-fsanitize=address" in fiber_sanitizer:
+            action.extend(["-mllvm", "-asan-stack-dynamic-alloca=false"])
+    else:
+        action = ["-c", "-flto=" + inv.lto] if inv.lto else ["-S", "-fpass-plugin=" + str(inv.plugin)]
     run([str(llvm_tool(inv, "clang")), *inv.compile_flags, *profile, "-fno-crash-diagnostics",
          "-fno-jump-tables", "-fno-optimize-sibling-calls", *action,
-         "-emit-llvm", str(source), "-o", str(ir)], env)
+         "-emit-llvm", str(source), "-o", str(raw)], env)
+    if fiber_sanitizer:
+        opt = llvm_tool(inv, "opt")
+        check_toolchain(inv.plugin, (opt,))
+        run([str(opt), "-load-pass-plugin=" + str(inv.plugin),
+             "-passes=llam-managed,simplifycfg,verify", "-S", str(raw), "-o", str(ir)], env)
 
 
 def emit_managed_object(inv: Invocation, ir: Path, obj: Path, env: dict[str, str]) -> None:
@@ -349,6 +363,10 @@ def compile_invocation(inv: Invocation) -> None:
     if UBSAN_REPORT.issubset(inv.compile_flags):
         require("linux" in triple or "apple" in triple,
                 "managed minimal UBSan runtime is qualified on Linux and macOS")
+    if FIBER_SANITIZER_FLAGS.intersection(inv.compile_flags):
+        require("linux" in triple or "apple" in triple,
+                "managed ASan and TSan require a Linux or macOS fiber runtime")
+        require(not inv.lto, "managed ASan and TSan require per-module instruction qualification")
     profile_flags = target_profile_flags(inv, triple)
     platform_flags = native_link_flags(inv, triple)
     with tempfile.TemporaryDirectory(prefix=".llam-managed-", dir=inv.output.parent) as temp:

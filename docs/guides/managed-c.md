@@ -124,13 +124,21 @@ Use the same flags when compiling and linking separate objects. The diagnostic
 executes under a native guard and terminates the process.
 UBSan traps are excluded from capture. LLD's `-Wl,--icf=safe` can fold native
 code outside managed extents. The final check rejects any overlap of managed
-witnesses. Sanitizer runtimes, section rewriting and unrestricted folding
-require additional profiles.
+witnesses. Section rewriting and unrestricted folding require additional
+profiles.
 
-For managed cooperative tasks, Clang ASan and TSan can track the fiber context
-on Linux and macOS when both the application and LLAM are instrumented with
-the same sanitizer. Use the native Clang frontend and create the runtime with
-`LLAM_PREEMPT_POLICY_COOPERATIVE`. See [Platform support](../start/platforms.md).
+On a qualified Linux or macOS host, build LLAM with Clang and pass
+`-fsanitize=address` or `-fsanitize=thread` to CMake through `CMAKE_C_FLAGS`.
+Use the matching flag with `llam-managed-clang` to compile task code and link
+the application against that instrumented runtime. Keep the default
+`LLAM_PREEMPT_POLICY_ASYNC_REQUIRED` policy for asynchronous execution. The
+producer qualifies instrumented code, and the runtime records sanitizer fiber
+switches outside the suspended-thread and signal-handler paths.
+
+The C producer qualifies ASan and TSan per translation unit. Build these
+profiles without C driver LTO. Cooperative diagnostic builds still work with
+the native Clang frontend and `LLAM_PREEMPT_POLICY_COOPERATIVE`.
+See [Platform support](../start/platforms.md).
 
 For separate linking pipelines, `llam-managed-verify --seal-and-verify IMAGE`
 combines sealing, macOS ad hoc signing and verification. The native verifier

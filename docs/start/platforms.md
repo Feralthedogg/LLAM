@@ -75,13 +75,13 @@ fail-fast acknowledgement; it does not qualify arbitrary C or JIT mappings.
 See the [managed C guide](../guides/managed-c.md) and
 [build guide](build.md) for the distinct contracts and verification commands.
 
-Linux ThreadSanitizer builds reject native asynchronous preparation with
-`ENOTSUP` before user dispatch: TSan may deliver a copied signal context after
-the kernel has already returned. To diagnose managed task code with Clang ASan
-or TSan, build LLAM and the application with the same sanitizer and set
-`LLAM_PREEMPT_POLICY_COOPERATIVE` in `llam_preempt_opts_t`. This policy supports
-compiler-rt's fiber stack and thread tracking on Linux and macOS. Ordinary and
-ASan/UBSan runtime builds retain the native asynchronous contract tests.
+Clang ASan and TSan use compiler-rt's fiber interfaces on qualified Linux and
+macOS profiles. Build LLAM and the application with the same sanitizer. On
+Linux, LLAM registers its reserved preemption signal through libc to retain
+the kernel signal frame. Application signal handlers retain the sanitizer's
+ordinary interception. A build without the fiber API or the required native
+worker profile refuses asynchronous admission. See the managed C guide for
+the instrumented producer and cooperative diagnostic options.
 
 ## BSD retirement
 

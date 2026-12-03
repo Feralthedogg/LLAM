@@ -23,7 +23,7 @@ LLAM_OPCODE_PROFILE(ARM_SAFE,
     R"llam(ls|rbit|rev|rev16|rev32|ldr|ldrb|ldrh|ldrsb|ldrsh|ldrsw|ldur|ldurb|ldurh|ldursb|ldursh|ld1|st1|l)llam"
     R"llam(dursw|str|strb|strh|stur|sturb|sturh|ldp|ldpsw|stp|ldnp|stnp|ldar|ldarb|ldarh|stlr|stlrb)llam"
     R"llam(|stlrh|ldadd[a-z]*|ldclr[a-z]*|ldeor[a-z]*|ldset[a-z]*|swp[a-z]*|cas[a-z]*|adr|adrp|b|b\)llam"
-    R"llam(.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|fadd|fsub|fmul|fdiv|fmax|fmin|fmaxnm|fminnm|fn)llam"
+    R"llam(.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|xpaci|fadd|fsub|fmul|fdiv|fmax|fmin|fmaxnm|fminnm|fn)llam"
     R"llam(mul|fabs|fneg|fsqrt|fmov|fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnm)llam"
     R"llam(add|fnmsub|dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|xtn2?|sqxtn)llam"
     R"llam(2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|cmeq|cmgt|cmge|cmlt|cmle|cmhi|cmhs|cmtst|shl|ushl|sshl|)llam"
