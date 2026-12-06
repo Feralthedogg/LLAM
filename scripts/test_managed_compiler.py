@@ -374,12 +374,12 @@ class ManagedCompilerTests(unittest.TestCase):
                 obj = self.work / f"win64-frame-{driver}.obj"
                 result = self.driver(f"--target=x86_64-{driver}", "-O2", "-c", str(source), "-o", str(obj))
                 self.assertEqual(result.returncode, 0, result.stderr)
-                unwind = subprocess.check_output([str(self.llvm / "llvm-readobj"), "--unwind", str(obj)],
-                                                 text=True, timeout=10)
-                self.assertIn("ALLOC_LARGE size=65536", unwind)
-                asm = subprocess.check_output([str(self.llvm / "llvm-objdump"), "-d", str(obj)],
-                                              text=True, timeout=10)
-                offsets = re.findall(r"\btestb\s+\$(?:0x)?0,\s*(-(?:0x[0-9a-f]+|[0-9]+))\(%rsp\)", asm)
+                dump = subprocess.check_output(
+                    [str(self.llvm / "llvm-objdump"), "--unwind-info", "-d", str(obj)],
+                    text=True, timeout=10)
+                # llvm-objdump shows the 64 KiB allocation as 8192 eight-byte slots.
+                self.assertRegex(dump, r"\bUOP_AllocLarge 8192\b")
+                offsets = re.findall(r"\btestb\s+\$(?:0x)?0,\s*(-(?:0x[0-9a-f]+|[0-9]+))\(%rsp\)", dump)
                 self.assertEqual([int(offset, 0) for offset in offsets], list(range(-4096, -65537, -4096)))
 
     def test_switch_data_lookup_stays_available_before_final_qualification(self) -> None:
