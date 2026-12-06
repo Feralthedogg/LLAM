@@ -334,6 +334,45 @@ class ManagedCompilerTests(unittest.TestCase):
         self.assertTrue(any(entry.required_isa & ISA_RCPC for entry in entries),
                         "LDAPR did not produce a runtime ISA requirement")
 
+    def test_nomerge_calls_remain_distinct_after_the_mir_round_trip(self) -> None:
+        source = self.work / "nomerge.c"
+        source.write_text(
+            "void llam_managed_native_enter(void) {}\n"
+            "void llam_managed_native_leave(void) {}\n"
+            "__attribute__((noinline)) int report(const volatile int *p) { return *p; }\n"
+            "int choose(const volatile int *p, int choice) {\n"
+            "  if (choice) { __attribute__((nomerge)) return report(p); }\n"
+            "  __attribute__((nomerge)) return report(p);\n"
+            "}\n")
+        output = self.work / "nomerge-lib"
+        result = self.driver("-shared", str(source), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = [entry for record in parse_records(read_image(output)) for entry in record.entries]
+        self.assertTrue(any(
+            len(calls) == 2 and calls[0].target == calls[1].target and calls[0].site != calls[1].site
+            for entry in entries
+            if (calls := [call for call in entry.calls if call.effect == 0 and call.flags == 0])
+        ), "the two LLVM nomerge call sites did not survive qualification")
+
+    def test_switch_data_lookup_stays_available_before_final_qualification(self) -> None:
+        source = self.work / "switch-data.c"
+        source.write_text(
+            "void llam_managed_native_enter(void) {}\n"
+            "void llam_managed_native_leave(void) {}\n"
+            "int choose(unsigned i) {\n"
+            "  switch (i) { case 0: return 677; case 1: return 911; case 2: return 547;\n"
+            "  case 3: return 99; case 4: return 891; case 5: return 501;\n"
+            "  case 6: return 832; case 7: return 675; default: return -1; }\n"
+            "}\n")
+        ir = subprocess.check_output([str(self.llvm / "clang"), *self.native_flags, "-O2",
+                                      f"-fpass-plugin={self.plugin}", "-S", "-emit-llvm",
+                                      str(source), "-o", "-"],
+                                     env=self.env, text=True, timeout=20)
+        self.assertIn("@switch.table.", ir)
+        output = self.work / "switch-data-lib"
+        result = self.driver("-shared", str(source), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_fast_and_global_instruction_selectors_through_final_seal(self) -> None:
         source = self.work / "selectors.c"
         source.write_text("void llam_managed_native_enter(void) {}\n"

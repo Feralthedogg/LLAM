@@ -487,6 +487,16 @@ bool qualifiedIntrinsic(const Function &F) {
            Name.starts_with("llvm.ctlz.") || Name.starts_with("llvm.cttz.");
 }
 
+void requireVerifiableCodegen(Module &M) {
+    for (Function &F : M) {
+        if (!F.hasFnAttribute("llam.managed.class")) continue;
+        // Run these restrictions after IR optimization. Data lookup tables
+        // and recursion already reduced to loops need ordinary code only.
+        F.addFnAttr("no-jump-tables", "true");
+        F.addFnAttr("disable-tail-calls", "true");
+    }
+}
+
 unsigned localEffects(Function &F,
                       const DenseMap<const Function *, std::string> &Annotations,
                       const TargetLibraryInfo &TLI) {
@@ -832,9 +842,6 @@ public:
                         else B.CreateRet(Foreign);
                     }
                 }
-                // LLVM 23's MIR reader cannot reload a serialized nomerge
-                // call. IR optimization has already preserved report sites.
-                if (Sanitizer) Call->removeFnAttr(Attribute::NoMerge);
                 if (FatalReport) Call->setDoesNotReturn();
                 Call->setCalledFunction(Bridge);
                 F->setMemoryEffects(MemoryEffects::unknown());
@@ -942,6 +949,7 @@ public:
             B.CreateCall(Fail);
             B.CreateUnreachable();
         }
+        requireVerifiableCodegen(M);
         return PreservedAnalyses::none();
     }
 };

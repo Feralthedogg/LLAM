@@ -242,14 +242,38 @@ def compile_source(inv: Invocation, source: Path, ir: Path, profile: list[str], 
             action.extend(["-mllvm", "-asan-stack-dynamic-alloca=false"])
     else:
         action = ["-c", "-flto=" + inv.lto] if inv.lto else ["-S", "-fpass-plugin=" + str(inv.plugin)]
-    run([str(llvm_tool(inv, "clang")), *inv.compile_flags, *profile, "-fno-crash-diagnostics",
-         "-fno-jump-tables", "-fno-optimize-sibling-calls", *action,
+    run([str(llvm_tool(inv, "clang")), *inv.compile_flags, *profile, "-fno-crash-diagnostics", *action,
          "-emit-llvm", str(source), "-o", str(raw)], env)
     if fiber_sanitizer:
         opt = llvm_tool(inv, "opt")
         check_toolchain(inv.plugin, (opt,))
         run([str(opt), "-load-pass-plugin=" + str(inv.plugin),
              "-passes=llam-managed,simplifycfg,verify", "-S", str(raw), "-o", str(ir)], env)
+
+
+_MIR_REGISTER_DEF = rb"(?:[a-z-]+ +)*\$[a-zA-Z0-9_]+"
+_MIR_INSTR_FLAGS = rb"(?:[a-z][a-z0-9-]* +)*"
+_MIR_NOMERGE = re.compile(
+    rb"^([ \t]+(?:" + _MIR_REGISTER_DEF + rb"(?:, " + _MIR_REGISTER_DEF + rb")* = )?" +
+    _MIR_INSTR_FLAGS + rb")nomerge +(?=" + _MIR_INSTR_FLAGS + rb"[A-Z])")
+
+
+def normalize_mir_flags(path: Path) -> None:
+    source = path.read_bytes()
+    if b" nomerge " not in source:
+        return
+    lines = source.splitlines(keepends=True)
+    in_body = changed = False
+    for index, line in enumerate(lines):
+        if line.startswith(b"body:"):
+            in_body = line[5:].strip() == b"|"
+        elif not line.startswith((b" ", b"\t", b"\r", b"\n")):
+            in_body = False
+        elif in_body and b" nomerge " in line:
+            lines[index], count = _MIR_NOMERGE.subn(rb"\1", line, count=1)
+            changed |= count != 0
+    if changed:
+        path.write_bytes(b"".join(lines))
 
 
 def emit_managed_object(inv: Invocation, ir: Path, obj: Path, env: dict[str, str]) -> None:
@@ -259,6 +283,9 @@ def emit_managed_object(inv: Invocation, ir: Path, obj: Path, env: dict[str, str
                  "dag": ["--global-isel=false", "--fast-isel=false"]}
     base = [llc, "--enable-new-pm=0", "-relocation-model=pic", *selection.get(inv.selector, [])]
     run([*base, "-O2", "-stop-after=unpack-mi-bundles", str(ir), "-o", str(mir)], env)
+    # LLVM 23 prints the nomerge MI flag but its MIR reader cannot parse it.
+    # Keep it through optimization and remove it only after block placement.
+    normalize_mir_flags(mir)
     run([*base, "-load=" + str(inv.plugin), "-run-pass=llam-managed-machine",
          "-verify-machineinstrs", str(mir), "-o", str(labelled)], env)
     run([*base, "-start-after=unpack-mi-bundles", "-verify-machineinstrs",
