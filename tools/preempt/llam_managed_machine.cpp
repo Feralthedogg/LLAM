@@ -37,6 +37,7 @@
 #include "llvm/Support/Regex.h"
 #include "llvm/TargetParser/Triple.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iterator>
 #include <string>
@@ -59,6 +60,90 @@ struct CallRecord {
     unsigned Flags = 0U;
     uint64_t Contract = 0U;
 };
+
+constexpr int64_t Win64ProbePage = 4096;
+
+bool windowsProbeFitsUnwind(const MachineInstr &Call, int64_t Bytes, const TargetInstrInfo &TII) {
+    // TEST8mi with RSP and a page displacement has an eight-byte encoding.
+    // Win64 UNWIND_INFO can describe at most 255 bytes of prologue.
+    if (Call.getParent() != &Call.getMF()->front() ||
+        Bytes > (255 / 8) * Win64ProbePage) return false;
+    int64_t SizeBound = ((Bytes + Win64ProbePage - 1) / Win64ProbePage) * 8;
+    for (const MachineInstr &MI : *Call.getParent()) {
+        if (TII.getName(MI.getOpcode()) == "SEH_EndPrologue") return SizeBound <= 255;
+        if (&MI == &Call || MI.isMetaInstruction()) continue;
+        if (MI.isPseudo() || MI.isBranch() || MI.isCall() || MI.isReturn()) return false;
+        SizeBound += 15; // Maximum encoded x86 instruction length.
+        if (SizeBound > 255) return false;
+    }
+    return false;
+}
+
+int64_t fixedWindowsProbeSize(const MachineInstr &Call, const TargetInstrInfo &TII,
+                             const TargetRegisterInfo &TRI) {
+    if (!Call.isCall() || !Call.getFlag(MachineInstr::FrameSetup) ||
+        Call.getPreInstrSymbol() != nullptr || Call.getPostInstrSymbol() != nullptr ||
+        TII.getName(Call.getOpcode()) != "CALL64pcrel32" ||
+        Call.getNumOperands() == 0 ||
+        !Call.getOperand(0).isSymbol()) return 0;
+    StringRef Target = Call.getOperand(0).getSymbolName();
+    if (Target != "___chkstk_ms" && Target != "__chkstk") return 0;
+
+    const MachineInstr *Size = Call.getPrevNode();
+    const MachineInstr *Adjust = Call.getNextNode();
+    if (Size == nullptr || Adjust == nullptr || !Size->getFlag(MachineInstr::FrameSetup) ||
+        !Adjust->getFlag(MachineInstr::FrameSetup) ||
+        TII.getName(Size->getOpcode()) != "MOV32ri" ||
+        TII.getName(Adjust->getOpcode()) != "SUB64rr") return 0;
+    if (Size->getNumOperands() < 2 || Adjust->getNumOperands() < 3 ||
+        !Size->getOperand(0).isReg() || !Size->getOperand(1).isImm() ||
+        !Adjust->getOperand(0).isReg() || !Adjust->getOperand(1).isReg() ||
+        !Adjust->getOperand(2).isReg() ||
+        StringRef(TRI.getName(Size->getOperand(0).getReg())) != "EAX" ||
+        StringRef(TRI.getName(Adjust->getOperand(0).getReg())) != "RSP" ||
+        Adjust->getOperand(0).getReg() != Adjust->getOperand(1).getReg() ||
+        StringRef(TRI.getName(Adjust->getOperand(2).getReg())) != "RAX") return 0;
+
+    int64_t Bytes = Size->getOperand(1).getImm();
+    const MachineInstr *Unwind = Adjust->getNextNode();
+    if (Bytes < Win64ProbePage ||
+        Unwind == nullptr || TII.getName(Unwind->getOpcode()) != "SEH_StackAlloc" ||
+        Unwind->getNumOperands() == 0 || !Unwind->getOperand(0).isImm() ||
+        Unwind->getOperand(0).getImm() != Bytes) return 0;
+    return windowsProbeFitsUnwind(Call, Bytes, TII) ? Bytes : 0;
+}
+
+void emitWindowsProbeTouches(MachineInstr &Call, int64_t Bytes, const TargetInstrInfo &TII) {
+    unsigned Opcode = 0;
+    while (Opcode < TII.getNumOpcodes() && TII.getName(Opcode) != "TEST8mi") ++Opcode;
+    if (Opcode == TII.getNumOpcodes())
+        report_fatal_error("LLAM missing the Win64 stack probe instruction");
+
+    MachineBasicBlock &BB = *Call.getParent();
+    Register SP = Call.getNextNode()->getOperand(0).getReg();
+    int64_t Offset = Win64ProbePage;
+    for (;;) {
+        // Touch one byte on each page before the original RSP adjustment.
+        // These reads preserve GPRs and clobber flags like the compiler probe.
+        BuildMI(BB, Call.getIterator(), Call.getDebugLoc(), TII.get(Opcode))
+            .addReg(SP).addImm(1).addReg(0).addImm(-Offset).addReg(0).addImm(0)
+            .setMIFlag(MachineInstr::FrameSetup);
+        if (Offset == Bytes) break;
+        Offset += std::min(Win64ProbePage, Bytes - Offset);
+    }
+    Call.eraseFromParent();
+}
+
+void materializeWindowsStackProbes(MachineFunction &MF, const TargetInstrInfo &TII,
+                                   const TargetRegisterInfo &TRI) {
+    for (MachineBasicBlock &BB : MF) {
+        for (auto It = BB.begin(); It != BB.end();) {
+            MachineInstr &MI = *It++;
+            if (int64_t Bytes = fixedWindowsProbeSize(MI, TII, TRI))
+                emitWindowsProbeTouches(MI, Bytes, TII);
+        }
+    }
+}
 
 // X86AsmPrinter inserts a Windows unwind NOP after a call immediately before an
 // epilogue (or the end of a function). Its MI post-symbol then follows the NOP,
@@ -310,6 +395,7 @@ public:
             ? F.getParent()->getNamedGlobal(F.getFnAttribute("llam.runtime.binding").getValueAsString()) : nullptr;
         if (Class != LLAM_LLPM2_LEGACY ||
             (EntryFlags & (LLAM_LLPM2_ENTRY_NATIVE_BOUNDARY | LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE)) != 0U) {
+            if (!Arm && T.isOSWindows()) materializeWindowsStackProbes(MF, TII, TRI);
             materializeWindowsCallPadding(MF, TII);
         }
         uint64_t ISA = LLAM_LLPM2_ISA_BASE | LLAM_LLPM2_ISA_FP_SIMD;

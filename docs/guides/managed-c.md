@@ -105,6 +105,9 @@ keeps call return sites and uses direct branch targets, so the verifier can
 check every transfer of control. The driver preserves LLVM's `nomerge`
 directive through block layout and removes the printer flag before the
 LLVM 23 MIR reader sees it.
+On Win64, the producer materializes fixed frame stack probes when the
+resulting prologue fits the SEH unwind record. The probe and stack
+adjustment remain outside the set of preemptible instruction addresses.
 
 Compile task translation units with the installed driver and use the driver
 again for the final link. Compile host setup code in native mode. For a POSIX

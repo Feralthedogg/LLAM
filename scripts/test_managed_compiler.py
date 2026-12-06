@@ -354,6 +354,28 @@ class ManagedCompilerTests(unittest.TestCase):
             if (calls := [call for call in entry.calls if call.effect == 0 and call.flags == 0])
         ), "the two LLVM nomerge call sites did not survive qualification")
 
+    def test_win64_fixed_frame_probes_preserve_seh_unwind(self) -> None:
+        source = self.work / "win64-frame.c"
+        source.write_text(
+            "__attribute__((noinline)) unsigned touch(unsigned index, unsigned value) {\n"
+            "  volatile unsigned char bytes[65536];\n"
+            "  unsigned offset = index & 65535U;\n"
+            "  bytes[offset] = (unsigned char)value;\n"
+            "  return bytes[offset];\n"
+            "}\n")
+        for driver in ("w64-windows-gnu", "pc-windows-msvc"):
+            with self.subTest(driver=driver):
+                obj = self.work / f"win64-frame-{driver}.obj"
+                result = self.driver(f"--target=x86_64-{driver}", "-O2", "-c", str(source), "-o", str(obj))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                unwind = subprocess.check_output([str(self.llvm / "llvm-readobj"), "--unwind", str(obj)],
+                                                 text=True, timeout=10)
+                self.assertIn("ALLOC_LARGE size=65536", unwind)
+                asm = subprocess.check_output([str(self.llvm / "llvm-objdump"), "-d", str(obj)],
+                                              text=True, timeout=10)
+                offsets = re.findall(r"\btestb\s+\$(?:0x)?0,\s*(-(?:0x[0-9a-f]+|[0-9]+))\(%rsp\)", asm)
+                self.assertEqual([int(offset, 0) for offset in offsets], list(range(-4096, -65537, -4096)))
+
     def test_switch_data_lookup_stays_available_before_final_qualification(self) -> None:
         source = self.work / "switch-data.c"
         source.write_text(
