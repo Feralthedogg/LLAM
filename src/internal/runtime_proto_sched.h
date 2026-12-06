@@ -289,6 +289,8 @@ LLAM_INTERNAL_API llam_task_t *llam_cldeque_test_steal_top(llam_cldeque_t *deque
 #endif
 bool llam_lockfree_normq_enabled(const llam_runtime_t *rt);
 unsigned llam_norm_queue_depth(const llam_shard_t *shard);
+/* The caller holds shard->lock while checking the hot queue and timer head. */
+bool llam_shard_preempt_pressure_locked(const llam_shard_t *shard, uint64_t now_ns);
 bool llam_norm_queue_note_enqueue(llam_shard_t *shard);
 bool llam_norm_queue_note_dequeue(llam_shard_t *shard);
 llam_task_t *llam_norm_queue_pop_owner_locked(

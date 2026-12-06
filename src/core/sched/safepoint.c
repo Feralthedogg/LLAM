@@ -28,12 +28,51 @@
 
 #include "runtime_internal.h"
 
+static bool llam_preempt_queue_pressure(const llam_shard_t *shard) {
+    llam_runtime_t *rt = shard->runtime;
+
+    return atomic_load_explicit(&shard->processor.inject_depth, memory_order_acquire) != 0U ||
+           llam_norm_queue_depth(shard) != 0U ||
+           llam_async_preempt_ready_depth(shard) != 0U ||
+           atomic_load_explicit(llam_processor_event_pending_const(&shard->processor),
+                                memory_order_acquire) != 0U ||
+           llam_runtime_overflow_depth(rt) != 0U ||
+           atomic_load_explicit(&rt->block_pending, memory_order_acquire) != 0U;
+}
+
+static bool llam_preempt_local_pressure_locked(const llam_shard_t *shard, uint64_t now_ns) {
+    const llam_timer_node_t *timer = shard->processor.timers;
+
+    return shard->processor.hot_q.depth != 0U ||
+           (timer != NULL && timer->deadline_ns <= now_ns);
+}
+
+bool llam_shard_preempt_pressure_locked(const llam_shard_t *shard, uint64_t now_ns) {
+    return llam_preempt_queue_pressure(shard) ||
+           llam_preempt_local_pressure_locked(shard, now_ns);
+}
+
+static bool llam_safepoint_preempt_pressure(llam_shard_t *shard, uint64_t now_ns) {
+    bool pressure;
+
+    if (llam_preempt_queue_pressure(shard)) {
+        return true;
+    }
+    /* The next clock sample can retry a contended queue without blocking G. */
+    if (pthread_mutex_trylock(&shard->lock) != 0) {
+        return false;
+    }
+    pressure = llam_preempt_local_pressure_locked(shard, now_ns);
+    pthread_mutex_unlock(&shard->lock);
+    return pressure;
+}
+
 /**
  * @brief Check whether an over-budget task should yield at this safepoint.
  *
  * The automatic path is deliberately pressure-aware in normal mode.  A CPU
  * loop that polls frequently should not pay extra yields when no runnable work,
- * timers, or injected wakeups are waiting behind it.  Strict mode is reserved
+ * due timers, or injected wakeups are waiting behind it.  Strict mode is reserved
  * for tests and diagnostics and therefore bypasses the pressure gate.
  */
 static bool llam_safepoint_should_auto_preempt(llam_runtime_t *rt,
@@ -67,13 +106,7 @@ static bool llam_safepoint_should_auto_preempt(llam_runtime_t *rt,
         return true;
     }
 
-    if (atomic_load_explicit(&shard->processor.inject_depth, memory_order_acquire) != 0U ||
-        llam_norm_queue_depth(shard) != 0U ||
-        atomic_load_explicit(&shard->processor.timer_count, memory_order_acquire) != 0U ||
-        atomic_load_explicit(llam_processor_event_pending_const(&shard->processor),
-                             memory_order_acquire) != 0U ||
-        llam_runtime_overflow_depth(rt) != 0U ||
-        atomic_load_explicit(&rt->block_pending, memory_order_acquire) != 0U) {
+    if (llam_safepoint_preempt_pressure(shard, now_ns)) {
         return true;
     }
 

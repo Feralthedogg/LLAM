@@ -20,6 +20,10 @@ task handle is consumed by one successful join or one detach.
 | `LLAM_PREEMPT_POLL_EVERY` | Safepoint macro for counted loops. Arguments are evaluated once. |
 | `llam_task_set_class` | Change the current task scheduler class. |
 
+In automatic mode, a task that polls beyond its time budget gives the scheduler
+a turn when work is ready. Runnable peers, pending wakeups, and timers that have
+reached their deadline all count as pressure.
+
 ## Task results
 
 | API | Purpose |
