@@ -29,6 +29,10 @@ import os
 from pathlib import Path
 import sys
 
+ISA_BASELINE = 3
+ISA_LSE = 16
+ISA_RCPC = 32
+
 
 class VerificationError(ValueError):
     """An image cannot acquire or retain a managed certificate."""
@@ -523,11 +527,12 @@ def parse_records(image: Image, *, allow_unsealed: bool = False) -> list[Record]
         entries = []
         next_range = next_call = 0
         previous_end = 0
+        available_isa = ISA_BASELINE | ((ISA_LSE | ISA_RCPC) if arch == 2 else 0)
         for i in range(ne):
             off = 128 + i * 96
             values = unpack(image.data, cursor + off + 32, "IIQIIIIIIQQQ")
             cls, effects, isa, frame, fr, nrange, fc, ncall, eflags, type_id, bindings_raw, native_end_raw = values
-            require(cls <= 2 and effects & ~63 == 0 and isa & ~(19 if arch == 2 else 3) == 0 and frame == 1 and
+            require(cls <= 2 and effects & ~63 == 0 and isa & ~available_isa == 0 and frame == 1 and
                     eflags & ~63 == 0 and type_id != 0, "LLPM entry contract")
             bindings = address(off + 80) if flags & 32 else 0
             require(bool(flags & 32) or bindings_raw == 0, "undeclared guard bindings")
@@ -654,22 +659,25 @@ ARM_SAFE = re.compile(
     r"smaddl|umaddl|smsubl|umsubl|udiv|sdiv|mov|movz|movn|movk|mvn|neg|negs|"
     r"csel|csinc|csinv|csneg|cset|csetm|cinc|cinv|cneg|ccmp|ccmn|clz|cls|rbit|rev|rev16|rev32|"
     r"ldr|ldrb|ldrh|ldrsb|ldrsh|ldrsw|ldur|ldurb|ldurh|ldursb|ldursh|ldursw|"
-    r"str|strb|strh|stur|sturb|sturh|ldp|ldpsw|stp|ldnp|stnp|ldar|ldarb|ldarh|ld1|st1|"
+    r"str|strb|strh|stur|sturb|sturh|ldp|ldpsw|stp|ldnp|stnp|ldar|ldarb|ldarh|ldapr|ldaprb|ldaprh|ld1|st1|"
     r"stlr|stlrb|stlrh|ldadd[a-z]*|ldclr[a-z]*|ldeor[a-z]*|ldset[a-z]*|swp[a-z]*|cas[a-z]*|"
     r"adr|adrp|b|b\.[a-z]+|cbz|cbnz|tbz|tbnz|nop|cmp|cmn|tst|xpaci|xpaclri|"
     r"fadd|fsub|fmul|fdiv|fmax|fmin|fmaxnm|fminnm|fnmul|fabs|fneg|fsqrt|fmov|"
     r"fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnmadd|fnmsub|"
     r"dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|"
     r"xtn2?|sqxtn2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|"
-    r"cmeq|cmgt|cmge|cmlt|cmle|cmhi|cmhs|cmtst|shl|ushl|sshl|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
+    r"cmeq|cmgt|cmge|cmlt|cmle|cmhi|cmhs|cmtst|shl|ushl|sshl|ushr|sshr|"
+    r"shadd|uhadd|srhadd|urhadd|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
     r"sqadd|sqsub|uqadd|uqsub|bsl|bit|bif|umaxv|uminv|fcmeq|fcmgt|fcmge|fcmlt|fcmle|fccmp|fccmpe)$")
 X86_SAFE = re.compile(
     r"^((mov|lea|add|adc|sub|sbb|and|or|xor|cmp|test|inc|dec|neg|not|shl|shr|shld|shrd|sar|rol|ror|"
     r"imul|mul|idiv|div|xchg|xadd|cmpxchg)[bwlq]?|movabsq|mov[sz](bw|bl|bq|wl|wq|lq)|"
     r"cmpxchg(8b|16b)|cmov[a-z]+|set[a-z]+|push[wq]?|pop[wq]?|j[a-z]+|"
-    r"cdq|cqo|cwd|cbw|cwde|cdqe|cltq|cqto|cltd|nop[wql]?|"
+    r"(bsf|bsr|bt|tzcnt)[wlq]?|bswap[lq]?|cdq|cqo|cwd|cbw|cwde|cdqe|cwtl|cltq|cqto|cltd|nop[wql]?|"
     r"(mov|add|sub|mul|div|sqrt|min|max|xor|and|or|shuf|unpck[lh])(ss|sd|ps|pd)|"
-    r"mov(aps|ups|apd|upd|dqa|dqu|d|q)|ucomis[sd]|cvt(ss2sd|sd2ss|si2ss[q]?|si2sd[q]?)|"
+    r"mov(aps|ups|apd|upd|dqa|dqu|lps|hps|lhps|hlps|mskps|mskpd|d|q)|"
+    r"pmovmskb|pinsrw|pextrw|ucomis[sd]|cmp(eq|lt|le|unord|neq|nlt|nle|ord)?(ss|sd|ps|pd)|"
+    r"cvt(ss2sd|sd2ss|si2ss[q]?|si2sd[q]?)|"
     r"cvtts[sd]2si[q]?|(pxor|pand|pandn|por)|"
     r"(padd|psub|pmul|psll|psrl|psra|pshuf|pack|punpck|pcmpeq|pcmpgt|pmin|pmax)[a-z0-9]+)$")
 
@@ -700,7 +708,9 @@ def qualified_instruction(mnemonic: str, operands: str, architecture: int,
         require(re.search(r"\b[xw]18\b", actual_operands.lower()) is None,
                 "unqualified platform register X18")
     if architecture == 2 and re.fullmatch(r"(ldadd|ldclr|ldeor|ldset|swp|cas)[a-z]*", normalized):
-        require(bool(required_isa & 16), "final LSE instruction lacks its ISA contract")
+        require(bool(required_isa & ISA_LSE), "final LSE instruction lacks its ISA contract")
+    if architecture == 2 and normalized in ("ldapr", "ldaprb", "ldaprh"):
+        require(bool(required_isa & ISA_RCPC), "final RCpc instruction lacks its ISA contract")
 
 
 def branch_instruction(mnemonic: str, architecture: int) -> bool:
@@ -777,7 +787,7 @@ def managed_body(entry: Entry, decoded: dict[int, tuple[int, str, str]], archite
 
 
 def decode(path: Path, objdump: Path, architecture: int) -> dict[int, tuple[int, str, str]]:
-    features = ["--mattr=+lse,+pauth"] if architecture == 2 else []
+    features = ["--mattr=+lse,+pauth,+rcpc"] if architecture == 2 else []
     result = subprocess.run([str(objdump), "--disassemble", "--print-imm-hex", *features, str(path)],
                             check=True, text=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
     instructions = {}

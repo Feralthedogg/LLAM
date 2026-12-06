@@ -5,7 +5,7 @@ hide:
 
 # LLAM docs
 
-Docs for LLAM 3.0.1, public ABI 2.7.
+Docs for LLAM 3.1.0, public ABI 2.7.
 
 <div class="cards big" markdown>
 

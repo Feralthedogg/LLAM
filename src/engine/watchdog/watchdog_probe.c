@@ -53,28 +53,12 @@ bool llam_dynamic_trace_enabled(void) {
  * only runnable work in the runtime.  Strict mode intentionally bypasses this
  * pressure gate for diagnostics.
  */
-static bool llam_watchdog_preempt_pressure_locked(llam_shard_t *shard) {
-    llam_runtime_t *rt;
-
-    if (shard == NULL || shard->runtime == NULL) {
-        return false;
-    }
-    rt = shard->runtime;
-    if (rt->preempt_mode == LLAM_PREEMPT_STRICT) {
-        return true;
-    }
-    if (atomic_load_explicit(&shard->processor.inject_depth, memory_order_acquire) != 0U ||
-        shard->processor.hot_q.depth != 0U ||
-        llam_norm_queue_depth(shard) != 0U ||
-        llam_async_preempt_ready_depth(shard) != 0U ||
-        atomic_load_explicit(&shard->processor.timer_count, memory_order_acquire) != 0U ||
-        atomic_load_explicit(llam_processor_event_pending_const(&shard->processor),
-                             memory_order_acquire) != 0U ||
-        llam_runtime_overflow_depth(rt) != 0U ||
-        atomic_load_explicit(&rt->block_pending, memory_order_acquire) != 0U) {
-        return true;
-    }
-    return false;
+static bool llam_watchdog_preempt_pressure_locked(const llam_shard_t *shard, uint64_t now_ns) {
+    /* A missed safepoint may still warrant one recovery nudge for a wake. */
+    return shard->runtime->preempt_mode == LLAM_PREEMPT_STRICT ||
+           llam_shard_preempt_pressure_locked(shard, now_ns) ||
+           atomic_load_explicit(llam_processor_event_pending_const(&shard->processor),
+                                memory_order_acquire) != 0U;
 }
 
 /**
@@ -182,7 +166,7 @@ void llam_watchdog_check_shard(llam_shard_t *shard, uint64_t now_ns) {
                 }
                 candidate = last_safepoint > 0U && now_ns > last_safepoint &&
                             now_ns - last_safepoint > slice_ns &&
-                            llam_watchdog_preempt_pressure_locked(shard);
+                            llam_watchdog_preempt_pressure_locked(shard, now_ns);
                 if (!candidate && last_safepoint > 0U && now_ns > last_safepoint &&
                     now_ns - last_safepoint > slice_ns) {
                     shard->metrics.preempt_suppressed += 1U;
@@ -262,7 +246,7 @@ void llam_watchdog_check_shard(llam_shard_t *shard, uint64_t now_ns) {
                   atomic_load_explicit(&current->opaque_blocking_depth,
                                        memory_order_acquire) == 0U &&
                   task_state == LLAM_TASK_STATE_RUNNING &&
-                  llam_watchdog_preempt_pressure_locked(shard);
+                  llam_watchdog_preempt_pressure_locked(shard, now_ns);
         if (overdue) {
             bool first_request = atomic_exchange(&current->preempt_requested, 1U) == 0U;
             bool send_signal = first_request;

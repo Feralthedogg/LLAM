@@ -34,7 +34,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools" / "preempt"))
-from managed_verify import (Call, Entry, VerificationError, abi_hash, decode, native_thunk,
+from managed_verify import (ISA_RCPC, Call, Entry, VerificationError, abi_hash, decode, native_thunk,
                             parse_records, read_image, seal_and_verify, verify)  # noqa: E402
 from managed_driver import check_toolchain, parse as parse_invocation  # noqa: E402
 
@@ -289,13 +289,117 @@ class ManagedCompilerTests(unittest.TestCase):
         self.assertEqual(addresses[0], addresses[1])
         verify(output, self.llvm / "llvm-objdump")
 
-    def test_aarch64_intrinsics_and_fixed_simd_profile(self) -> None:
-        if self.image.architecture != 2:
-            self.skipTest("AArch64 opcode profile")
-        output = self.work / "intrinsics"
-        result = self.driver(str(ROOT / "tests/fixtures/managed/intrinsics.c"), "-o", str(output))
+    def test_scalar_intrinsics_and_fixed_simd_profile(self) -> None:
+        fixture = ROOT / "tests/fixtures/managed/intrinsics.c"
+        output = self.work / ("intrinsics.exe" if os.name == "nt" else "intrinsics")
+        args = [str(fixture), "-o", str(output)]
+        if os.name == "nt":
+            source = self.work / "intrinsics-main.c"
+            source.write_text("int check_intrinsic_profile(void);\n"
+                              "int main(void) { return check_intrinsic_profile(); }\n")
+            native = source.with_suffix(".o")
+            subprocess.run([str(self.llvm / "clang"), "-c", str(source), "-o", str(native)],
+                           check=True, timeout=10)
+            args.extend(("-DLLAM_FIXTURE_NO_MAIN", str(native)))
+        result = self.driver(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(subprocess.run([str(output)], check=False, timeout=10).returncode, 0)
+
+    def test_pattern_lowering_preserves_volatile_store(self) -> None:
+        fixture = ROOT / "tests/fixtures/managed/intrinsics.c"
+        ir = subprocess.check_output([str(self.llvm / "clang"), *self.native_flags, "-O2",
+                                      "-DLLAM_FIXTURE_NO_MAIN", f"-fpass-plugin={self.plugin}",
+                                      "-S", "-emit-llvm", str(fixture), "-o", "-"],
+                                     env=self.env, text=True, timeout=20)
+        body = re.search(r"define [^\n]*@fill_volatile\.llam\.body\([^\n]*\{(.*?)^}",
+                         ir, flags=re.DOTALL | re.MULTILINE)
+        self.assertIsNotNone(body, "volatile pattern producer lacks a managed body")
+        self.assertIn("store volatile i32 ", body[1])
+        self.assertNotIn("memset.pattern", body[1])
+
+    def test_aarch64_rcpc_load_records_its_cpu_requirement(self) -> None:
+        if self.image.architecture != 2:
+            self.skipTest("AArch64 RCpc")
+        source = self.work / "rcpc.c"
+        source.write_text("void llam_managed_native_enter(void) {}\n"
+                          "void llam_managed_native_leave(void) {}\n"
+                          "__attribute__((noinline)) unsigned long long load(const unsigned long long *p) {\n"
+                          "  return __atomic_load_n(p, __ATOMIC_ACQUIRE);\n"
+                          "}\n"
+                          "int main(void) { unsigned long long value = 7; return load(&value) != 7; }\n")
+        output = source.with_suffix("")
+        result = self.driver("-march=armv8.3-a+rcpc", str(source), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = [entry for record in parse_records(read_image(output)) for entry in record.entries]
+        self.assertTrue(any(entry.required_isa & ISA_RCPC for entry in entries),
+                        "LDAPR did not produce a runtime ISA requirement")
+
+    def test_intel_darwin_default_qualifies_optimized_recursion(self) -> None:
+        fixture = ROOT / "tests/fixtures/managed/kernels.c"
+        output = self.work / "intel-darwin-kernels.o"
+        result = self.driver("--target=x86_64-apple-macos15.0", "-c", str(fixture), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+    def test_nomerge_calls_remain_distinct_after_the_mir_round_trip(self) -> None:
+        source = self.work / "nomerge.c"
+        source.write_text(
+            "void llam_managed_native_enter(void) {}\n"
+            "void llam_managed_native_leave(void) {}\n"
+            "__attribute__((noinline)) int report(const volatile int *p) { return *p; }\n"
+            "int choose(const volatile int *p, int choice) {\n"
+            "  if (choice) { __attribute__((nomerge)) return report(p); }\n"
+            "  __attribute__((nomerge)) return report(p);\n"
+            "}\n")
+        output = self.work / "nomerge-lib"
+        result = self.driver("-shared", str(source), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = [entry for record in parse_records(read_image(output)) for entry in record.entries]
+        self.assertTrue(any(
+            len(calls) == 2 and calls[0].target == calls[1].target and calls[0].site != calls[1].site
+            for entry in entries
+            if (calls := [call for call in entry.calls if call.effect == 0 and call.flags == 0])
+        ), "the two LLVM nomerge call sites did not survive qualification")
+
+    def test_win64_fixed_frame_probes_preserve_seh_unwind(self) -> None:
+        source = self.work / "win64-frame.c"
+        source.write_text(
+            "__attribute__((noinline)) unsigned touch(unsigned index, unsigned value) {\n"
+            "  volatile unsigned char bytes[65536];\n"
+            "  unsigned offset = index & 65535U;\n"
+            "  bytes[offset] = (unsigned char)value;\n"
+            "  return bytes[offset];\n"
+            "}\n")
+        for driver in ("w64-windows-gnu", "pc-windows-msvc"):
+            with self.subTest(driver=driver):
+                obj = self.work / f"win64-frame-{driver}.obj"
+                result = self.driver(f"--target=x86_64-{driver}", "-O2", "-c", str(source), "-o", str(obj))
+                self.assertEqual(result.returncode, 0, result.stderr)
+                dump = subprocess.check_output(
+                    [str(self.llvm / "llvm-objdump"), "--unwind-info", "-d", str(obj)],
+                    text=True, timeout=10)
+                # llvm-objdump shows the 64 KiB allocation as 8192 eight-byte slots.
+                self.assertRegex(dump, r"\bUOP_AllocLarge 8192\b")
+                offsets = re.findall(r"\btestb\s+\$(?:0x)?0,\s*(-(?:0x[0-9a-f]+|[0-9]+))\(%rsp\)", dump)
+                self.assertEqual([int(offset, 0) for offset in offsets], list(range(-4096, -65537, -4096)))
+
+    def test_switch_data_lookup_stays_available_before_final_qualification(self) -> None:
+        source = self.work / "switch-data.c"
+        source.write_text(
+            "void llam_managed_native_enter(void) {}\n"
+            "void llam_managed_native_leave(void) {}\n"
+            "int choose(unsigned i) {\n"
+            "  switch (i) { case 0: return 677; case 1: return 911; case 2: return 547;\n"
+            "  case 3: return 99; case 4: return 891; case 5: return 501;\n"
+            "  case 6: return 832; case 7: return 675; default: return -1; }\n"
+            "}\n")
+        ir = subprocess.check_output([str(self.llvm / "clang"), *self.native_flags, "-O2",
+                                      f"-fpass-plugin={self.plugin}", "-S", "-emit-llvm",
+                                      str(source), "-o", "-"],
+                                     env=self.env, text=True, timeout=20)
+        self.assertIn("@switch.table.", ir)
+        output = self.work / "switch-data-lib"
+        result = self.driver("-shared", str(source), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_fast_and_global_instruction_selectors_through_final_seal(self) -> None:
         source = self.work / "selectors.c"

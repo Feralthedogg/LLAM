@@ -16,51 +16,75 @@
 name: Release
 
 permissions:
+  actions: read
   contents: write
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Archive to qualify
+        type: choice
+        default: all
+        options:
+          - all
+          - linux-x86_64
+          - linux-aarch64
+          - macos-x86_64
+          - macos-aarch64
+          - windows-x86_64
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+*'
       - '[0-9]+.[0-9]+.[0-9]+*'
 
 env:
-  LLAM_CI_VERSION: "3.0.1"
+  LLAM_CI_VERSION: "3.1.0"
 
 jobs:
+  select-platforms:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      platforms: ${{ steps.select.outputs.platforms }}
+    steps:
+      - id: select
+        name: Select release platforms
+        env:
+          TARGET: ${{ startsWith(github.ref, 'refs/tags/') && 'all' || inputs.target || 'all' }}
+        run: |
+          platforms="$(jq -ce --arg target "$TARGET" \
+            'map(select($target == "all" or .target == $target)) | select(length > 0)' <<'JSON'
+          [
+            {"target":"linux-x86_64","runner":"ubuntu-24.04","cc":"gcc",
+             "llvm_archive":"LLVM-23.1.2-Linux-X64.tar.zst",
+             "llvm_sha256":"6382de1c1a210ce5a5cc49d18bc8444d137742e7cbf9b19f4ae602bb1ab52534"},
+            {"target":"linux-aarch64","runner":"ubuntu-24.04-arm","cc":"gcc",
+             "llvm_archive":"LLVM-23.1.2-Linux-ARM64.tar.zst",
+             "llvm_sha256":"143308c82f8e21707be7fdc135d5e0ddd9a46a377ca9f38befc716fd842cb59b"},
+            {"target":"macos-x86_64","runner":"macos-15-intel","cc":"clang"},
+            {"target":"macos-aarch64","runner":"macos-26","cc":"clang",
+             "llvm_archive":"LLVM-23.1.2-macOS-ARM64.tar.xz",
+             "llvm_sha256":"d7c26fc6177e42842e2d1ffaad31aec057c56a924392b1a23d830abe2c5d53b1"},
+            {"target":"windows-x86_64","runner":"windows-2022","cc":"msvc"}
+          ]
+          JSON
+          )"
+          printf 'platforms=%s\n' "$platforms" >> "$GITHUB_OUTPUT"
+
   build-artifacts:
     name: build-artifacts (${{ matrix.target }})
+    needs: select-platforms
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: linux-x86_64
-            runner: ubuntu-24.04
-            cc: gcc
-            llvm_archive: LLVM-23.1.2-Linux-X64.tar.zst
-            llvm_sha256: 6382de1c1a210ce5a5cc49d18bc8444d137742e7cbf9b19f4ae602bb1ab52534
-          - target: linux-aarch64
-            runner: ubuntu-24.04-arm
-            cc: gcc
-            llvm_archive: LLVM-23.1.2-Linux-ARM64.tar.zst
-            llvm_sha256: 143308c82f8e21707be7fdc135d5e0ddd9a46a377ca9f38befc716fd842cb59b
-          - target: macos-x86_64
-            runner: macos-15-intel
-            cc: clang
-          - target: macos-aarch64
-            runner: macos-26
-            cc: clang
-            llvm_archive: LLVM-23.1.2-macOS-ARM64.tar.xz
-            llvm_sha256: d7c26fc6177e42842e2d1ffaad31aec057c56a924392b1a23d830abe2c5d53b1
-          - target: windows-x86_64
-            runner: windows-2022
-            cc: msvc
+        include: ${{ fromJSON(needs.select-platforms.outputs.platforms) }}
 
     steps:
       - uses: actions/checkout@v6
         with:
+          fetch-depth: 2
           submodules: recursive
 
       - name: Install Linux dependencies
@@ -125,9 +149,52 @@ jobs:
             ${{ runner.temp }}/llam-llvm-intel/source/llvm/include
           key: llvm-macos-15-intel-${{ hashFiles('scripts/build_managed_llvm_darwin_x86_64.sh') }}
 
+      - name: Find Intel LLVM from a tested candidate
+        if: matrix.target == 'macos-x86_64' && steps.intel-llvm.outputs.cache-hit != 'true' && startsWith(github.ref, 'refs/tags/')
+        id: intel-candidate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          tree="$(git rev-parse 'HEAD^{tree}')"
+          name="intel-llvm-$tree"
+          # A merge commit can reuse a candidate only if their source trees match.
+          for commit in $(git rev-list --parents -n 1 HEAD); do
+            [ "$(git rev-parse "$commit^{tree}")" = "$tree" ] || continue
+            runs="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/release.yml/runs" \
+              -f head_sha="$commit" -f event=workflow_dispatch -f status=success -f per_page=20 \
+              --jq '.workflow_runs[].id')"
+            for run in $runs; do
+              artifact="$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts" \
+                -f name="$name" --jq '.artifacts[] | select(.expired | not) | .id')"
+              if [ -n "$artifact" ]; then
+                printf 'run-id=%s\nname=%s\n' "$run" "$name" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+          done
+
+      - name: Download tested Intel LLVM
+        if: steps.intel-candidate.outputs.run-id != ''
+        uses: actions/download-artifact@v7
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.intel-candidate.outputs.run-id }}
+          name: ${{ steps.intel-candidate.outputs.name }}
+          path: ${{ runner.temp }}/llam-intel-candidate
+
+      - name: Restore the tested Intel toolchain
+        if: steps.intel-candidate.outputs.run-id != ''
+        run: |
+          cd "$RUNNER_TEMP/llam-intel-candidate"
+          shasum -a 256 --check llvm.tar.gz.sha256
+          mkdir -p "$RUNNER_TEMP/llam-llvm-intel"
+          tar -xzf llvm.tar.gz -C "$RUNNER_TEMP/llam-llvm-intel"
+          rm -f llvm.tar.gz llvm.tar.gz.sha256
+
       - name: Build pinned LLVM for Intel macOS
-        if: matrix.target == 'macos-x86_64' && steps.intel-llvm.outputs.cache-hit != 'true'
-        timeout-minutes: 150
+        if: matrix.target == 'macos-x86_64' && steps.intel-llvm.outputs.cache-hit != 'true' && steps.intel-candidate.outputs.run-id == ''
+        timeout-minutes: 300
         run: bash scripts/build_managed_llvm_darwin_x86_64.sh "$RUNNER_TEMP/llam-llvm-intel"
 
       - name: Save pinned LLVM for Intel macOS
@@ -183,30 +250,31 @@ jobs:
                 tar --extract --file - --strip-components=1 --directory "$llvm_prefix"
             fi
           fi
-          linker_options=()
-          verifier_options=()
+          set --
           if [ "$RUNNER_OS" = "macOS" ]; then
-            linker_options=("-DCMAKE_EXE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld"
-                            "-DCMAKE_MODULE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld")
-          fi
-          if [ "${{ matrix.target }}" = "macos-x86_64" ]; then
-            verifier_options=(-DLLAM_MANAGED_VERIFY_STATIC_LLVM=ON)
+            set -- "-DCMAKE_EXE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld" \
+                   "-DCMAKE_MODULE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld"
           fi
           build="$PWD/build/release-managed"
           cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$llvm_prefix/bin/clang" \
             -DCMAKE_CXX_COMPILER="$llvm_prefix/bin/clang++" \
             -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm" \
-            "${linker_options[@]}" \
-            "${verifier_options[@]}" \
+            "$@" -DLLAM_MANAGED_VERIFY_STATIC_LLVM=${{ matrix.target == 'macos-x86_64' && 'ON' || 'OFF' }} \
             -DLLAM_MANAGED_TOOLING=required -DLLAM_PREEMPT_TOOLING=off
           cmake --build "$build" --target llam_managed_pass llam_managed_verify --parallel 2
           ctest --test-dir "$build" --output-on-failure --no-tests=error -R '^test_managed_(compiler|native_verify)$'
           printf 'LLAM_MANAGED_PLUGIN_PATH=%s\n' "$build/llam_managed_pass.so" >> "$GITHUB_ENV"
+          printf 'LLAM_MANAGED_VERIFY_PATH=%s\n' "$build/llam-managed-verify" >> "$GITHUB_ENV"
+          printf 'LLAM_LLVM_BIN=%s\n' "$llvm_prefix/bin" >> "$GITHUB_ENV"
 
       - name: Package POSIX release archive
         if: runner.os != 'Windows'
         run: |
+          set -euo pipefail
+          : "${LLAM_MANAGED_PLUGIN_PATH:?managed producer missing}"
+          : "${LLAM_MANAGED_VERIFY_PATH:?native verifier missing}"
+          : "${LLAM_LLVM_BIN:?matching LLVM toolchain missing}"
           version="$LLAM_CI_VERSION"
           if [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ]; then
             version="${GITHUB_REF_NAME#v}"
@@ -247,28 +315,25 @@ jobs:
           test "$(cat "$tmp/prefix-success/share/llam/VERSION")" = "$package_version"
           test "$(cat "$tmp/prefix-success/share/llam/ABI_MAJOR")" = "2"
           test "$(cat "$tmp/prefix-success/share/llam/LIBRARY_VERSION")" = "$version"
-          if [ -n "${LLAM_MANAGED_PLUGIN_PATH:-}" ]; then
-            cmp "$LLAM_MANAGED_PLUGIN_PATH" "$tmp/prefix-success/lib/llam/llam_managed_pass.so"
-            cmp "$LLAM_MANAGED_PLUGIN_PATH.llvm-version" \
-              "$tmp/prefix-success/lib/llam/llam_managed_pass.so.llvm-version"
-            "$tmp/prefix-success/bin/llam-managed-clang" --help
-            "$tmp/prefix-success/bin/llam-managed-verify" --help
-          fi
+          sdk="$tmp/prefix-success"
+          cmp "$LLAM_MANAGED_PLUGIN_PATH" "$sdk/lib/llam/llam_managed_pass.so"
+          cmp "$LLAM_MANAGED_PLUGIN_PATH.llvm-version" "$sdk/lib/llam/llam_managed_pass.so.llvm-version"
+          cmp "$LLAM_MANAGED_VERIFY_PATH" "$sdk/bin/llam-managed-verify"
           if [ "${{ matrix.target }}" = "macos-x86_64" ]; then
-            test -n "$LLAM_MANAGED_PLUGIN_PATH"
-            test "$(lipo -archs "$tmp/prefix-success/lib/llam/llam_managed_pass.so")" = x86_64
-            test "$(lipo -archs "$tmp/prefix-success/bin/llam-managed-verify")" = x86_64
-            cat > "$tmp/probe.c" <<'EOF'
-          void llam_managed_native_enter(void) {}
-          void llam_managed_native_leave(void) {}
-          __attribute__((noinline)) int transform(int value) { return value * 11 + 7; }
-          int main(int argc, char **argv) { (void)argv; return transform(argc) != 18; }
-          EOF
-            LLAM_LLVM_BIN="$LLAM_INTEL_LLVM_PREFIX/bin" "$tmp/prefix-success/bin/llam-managed-clang" \
-              "$tmp/probe.c" -o "$tmp/probe"
-            "$tmp/prefix-success/bin/llam-managed-verify" "$tmp/probe"
-            "$tmp/probe"
+            test "$(lipo -archs "$sdk/lib/llam/llam_managed_pass.so")" = x86_64
+            test "$(lipo -archs "$sdk/bin/llam-managed-verify")" = x86_64
           fi
+          set --
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            set -- -isysroot "$(xcrun --show-sdk-path)"
+          fi
+          probe=tests/fixtures/managed/release_probe.c
+          "$LLAM_LLVM_BIN/clang" "$@" -I"$sdk/include" -DLLAM_TEST_NATIVE_HOST \
+            -O2 -c "$probe" -o "$tmp/host.o"
+          "$sdk/bin/llam-managed-clang" "$probe" "$tmp/host.o" -L"$sdk/lib" -lllam_runtime \
+            -Wl,-rpath,"$sdk/lib" -o "$tmp/probe"
+          "$sdk/bin/llam-managed-verify" "$tmp/probe"
+          "$tmp/probe" "$version"
           cmp LICENSE "$tmp/prefix-success/share/llam/LICENSE"
           cmp NOTICE \
             "$tmp/prefix-success/share/llam/NOTICE"
@@ -323,6 +388,7 @@ jobs:
             mingw-w64-ucrt-x86_64-cmake
             mingw-w64-ucrt-x86_64-ninja
             mingw-w64-ucrt-x86_64-clang
+            mingw-w64-ucrt-x86_64-lld
             mingw-w64-ucrt-x86_64-llvm
 
       - name: Build Windows managed producer
@@ -394,10 +460,23 @@ jobs:
           }
           $successPrefix = Join-Path $tmp "prefix-success"
           & (Join-Path $root "install.ps1") -Prefix $successPrefix -Force
-          $env:PATH = "$env:LLAM_WINDOWS_LLVM_BIN;$env:PATH"
-          & (Join-Path $successPrefix "bin\llam-managed-verify.exe") --help
+          $env:LLAM_LLVM_BIN = $env:LLAM_WINDOWS_LLVM_BIN
+          $env:PATH = "$env:LLAM_LLVM_BIN;$successPrefix\bin;$env:PATH"
+          $probe = "tests\fixtures\managed\release_probe.c"
+          $hostObject = Join-Path $tmp "host.obj"
+          $image = Join-Path $tmp "probe.exe"
+          $triple = "--target=x86_64-w64-windows-gnu"
+          $nativeArgs = @($triple, "-I$successPrefix\include", "-DLLAM_TEST_NATIVE_HOST",
+                          "-DLLAM_SHARED", "-O2", "-c", $probe, "-o", $hostObject)
+          & (Join-Path $env:LLAM_LLVM_BIN "clang.exe") @nativeArgs
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & (Join-Path $successPrefix "bin\llam-managed-clang.cmd") --help
+          $managedArgs = @($triple, "-fuse-ld=lld", $probe, $hostObject,
+                           "$successPrefix\lib\llam_runtime_shared.lib", "-o", $image)
+          & (Join-Path $successPrefix "bin\llam-managed-clang.cmd") @managedArgs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & (Join-Path $successPrefix "bin\llam-managed-verify.exe") $image
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & $image $version
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           if ((Get-Content -LiteralPath (Join-Path $successPrefix "share\llam\VERSION") -Raw).Trim() -ne $packageVersion) {
             throw "archive-local Windows installer did not install VERSION metadata"
@@ -520,6 +599,29 @@ jobs:
               throw
             }
           }
+
+      - name: Collect the tested Intel LLVM toolchain
+        if: matrix.target == 'macos-x86_64' && github.event_name == 'workflow_dispatch' && !startsWith(github.ref, 'refs/tags/')
+        id: intel-artifact
+        run: |
+          mkdir "$RUNNER_TEMP/llam-intel-candidate"
+          cd "$RUNNER_TEMP/llam-intel-candidate"
+          tar -czf llvm.tar.gz -C "$RUNNER_TEMP/llam-llvm-intel" \
+            build/bin build/lib build/include source/llvm/include source/llvm/cmake/modules/LLVM-Config.cmake
+          shasum -a 256 llvm.tar.gz > llvm.tar.gz.sha256
+          printf 'name=intel-llvm-%s\n' "$(git -C "$GITHUB_WORKSPACE" rev-parse 'HEAD^{tree}')" >> "$GITHUB_OUTPUT"
+
+      - name: Upload tested Intel LLVM
+        if: steps.intel-artifact.outputs.name != ''
+        uses: actions/upload-artifact@v6
+        with:
+          name: ${{ steps.intel-artifact.outputs.name }}
+          path: |
+            ${{ runner.temp }}/llam-intel-candidate/llvm.tar.gz
+            ${{ runner.temp }}/llam-intel-candidate/llvm.tar.gz.sha256
+          compression-level: 0
+          retention-days: 7
+          if-no-files-found: error
 
       - name: Upload platform artifact
         uses: actions/upload-artifact@v6

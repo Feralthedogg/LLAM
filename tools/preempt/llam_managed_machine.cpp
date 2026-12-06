@@ -37,6 +37,7 @@
 #include "llvm/Support/Regex.h"
 #include "llvm/TargetParser/Triple.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <iterator>
 #include <string>
@@ -59,6 +60,90 @@ struct CallRecord {
     unsigned Flags = 0U;
     uint64_t Contract = 0U;
 };
+
+constexpr int64_t Win64ProbePage = 4096;
+
+bool windowsProbeFitsUnwind(const MachineInstr &Call, int64_t Bytes, const TargetInstrInfo &TII) {
+    // TEST8mi with RSP and a page displacement has an eight-byte encoding.
+    // Win64 UNWIND_INFO can describe at most 255 bytes of prologue.
+    if (Call.getParent() != &Call.getMF()->front() ||
+        Bytes > (255 / 8) * Win64ProbePage) return false;
+    int64_t SizeBound = ((Bytes + Win64ProbePage - 1) / Win64ProbePage) * 8;
+    for (const MachineInstr &MI : *Call.getParent()) {
+        if (TII.getName(MI.getOpcode()) == "SEH_EndPrologue") return SizeBound <= 255;
+        if (&MI == &Call || MI.isMetaInstruction()) continue;
+        if (MI.isPseudo() || MI.isBranch() || MI.isCall() || MI.isReturn()) return false;
+        SizeBound += 15; // Maximum encoded x86 instruction length.
+        if (SizeBound > 255) return false;
+    }
+    return false;
+}
+
+int64_t fixedWindowsProbeSize(const MachineInstr &Call, const TargetInstrInfo &TII,
+                             const TargetRegisterInfo &TRI) {
+    if (!Call.isCall() || !Call.getFlag(MachineInstr::FrameSetup) ||
+        Call.getPreInstrSymbol() != nullptr || Call.getPostInstrSymbol() != nullptr ||
+        TII.getName(Call.getOpcode()) != "CALL64pcrel32" ||
+        Call.getNumOperands() == 0 ||
+        !Call.getOperand(0).isSymbol()) return 0;
+    StringRef Target = Call.getOperand(0).getSymbolName();
+    if (Target != "___chkstk_ms" && Target != "__chkstk") return 0;
+
+    const MachineInstr *Size = Call.getPrevNode();
+    const MachineInstr *Adjust = Call.getNextNode();
+    if (Size == nullptr || Adjust == nullptr || !Size->getFlag(MachineInstr::FrameSetup) ||
+        !Adjust->getFlag(MachineInstr::FrameSetup) ||
+        TII.getName(Size->getOpcode()) != "MOV32ri" ||
+        TII.getName(Adjust->getOpcode()) != "SUB64rr") return 0;
+    if (Size->getNumOperands() < 2 || Adjust->getNumOperands() < 3 ||
+        !Size->getOperand(0).isReg() || !Size->getOperand(1).isImm() ||
+        !Adjust->getOperand(0).isReg() || !Adjust->getOperand(1).isReg() ||
+        !Adjust->getOperand(2).isReg() ||
+        StringRef(TRI.getName(Size->getOperand(0).getReg())) != "EAX" ||
+        StringRef(TRI.getName(Adjust->getOperand(0).getReg())) != "RSP" ||
+        Adjust->getOperand(0).getReg() != Adjust->getOperand(1).getReg() ||
+        StringRef(TRI.getName(Adjust->getOperand(2).getReg())) != "RAX") return 0;
+
+    int64_t Bytes = Size->getOperand(1).getImm();
+    const MachineInstr *Unwind = Adjust->getNextNode();
+    if (Bytes < Win64ProbePage ||
+        Unwind == nullptr || TII.getName(Unwind->getOpcode()) != "SEH_StackAlloc" ||
+        Unwind->getNumOperands() == 0 || !Unwind->getOperand(0).isImm() ||
+        Unwind->getOperand(0).getImm() != Bytes) return 0;
+    return windowsProbeFitsUnwind(Call, Bytes, TII) ? Bytes : 0;
+}
+
+void emitWindowsProbeTouches(MachineInstr &Call, int64_t Bytes, const TargetInstrInfo &TII) {
+    unsigned Opcode = 0;
+    while (Opcode < TII.getNumOpcodes() && TII.getName(Opcode) != "TEST8mi") ++Opcode;
+    if (Opcode == TII.getNumOpcodes())
+        report_fatal_error("LLAM missing the Win64 stack probe instruction");
+
+    MachineBasicBlock &BB = *Call.getParent();
+    Register SP = Call.getNextNode()->getOperand(0).getReg();
+    int64_t Offset = Win64ProbePage;
+    for (;;) {
+        // Touch one byte on each page before the original RSP adjustment.
+        // These reads preserve GPRs and clobber flags like the compiler probe.
+        BuildMI(BB, Call.getIterator(), Call.getDebugLoc(), TII.get(Opcode))
+            .addReg(SP).addImm(1).addReg(0).addImm(-Offset).addReg(0).addImm(0)
+            .setMIFlag(MachineInstr::FrameSetup);
+        if (Offset == Bytes) break;
+        Offset += std::min(Win64ProbePage, Bytes - Offset);
+    }
+    Call.eraseFromParent();
+}
+
+void materializeWindowsStackProbes(MachineFunction &MF, const TargetInstrInfo &TII,
+                                   const TargetRegisterInfo &TRI) {
+    for (MachineBasicBlock &BB : MF) {
+        for (auto It = BB.begin(); It != BB.end();) {
+            MachineInstr &MI = *It++;
+            if (int64_t Bytes = fixedWindowsProbeSize(MI, TII, TRI))
+                emitWindowsProbeTouches(MI, Bytes, TII);
+        }
+    }
+}
 
 // X86AsmPrinter inserts a Windows unwind NOP after a call immediately before an
 // epilogue (or the end of a function). Its MI post-symbol then follows the NOP,
@@ -173,7 +258,7 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "(LDP|STP)(W|X|S|D|Q)(i|pre|post)|"
         "LDPSW(i|pre|post)|"
         "(LD1|ST1)i(8|16|32|64)(_POST)?|"
-        "(LDAR|STLR)(B|H|W|X)|(LDADD|LDCLR|LDEOR|LDSET|SWP|CAS)(A|L|AL)?[BHWX]|"
+        "(LDAR|LDAPR|STLR)(B|H|W|X)|(LDADD|LDCLR|LDEOR|LDSET|SWP|CAS)(A|L|AL)?[BHWX]|"
         "ADR|ADRP|B|Bcc|CB(NZ|Z)[WX]|TB(NZ|Z)[WX]|HINT|XPACI|XPACLRI|"
         "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN|FMAXNM|FMINNM|FNMUL)[SD]rr|"
         "(FABS|FNEG|FSQRT)[SD]r|FMOV[SD](r|i|0)|FMOV[WX][SD]r|FMOV[SD][WX]r|"
@@ -186,14 +271,16 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "(BSL|BIT|BIF)v(8i8|16i8)|"
         "(UMAXV|UMINV)v(8i8|16i8|4i16|8i16|4i32)v?|"
         "(CMEQ|CMGT|CMGE|CMLT|CMLE)v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)rz|"
-        "SHLv(8i8|16i8|4i16|8i16|2i32|4i32|2i64)_shift|"
+        "(SHL|SSHR|USHR)v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)_shift|"
+        "(SHADD|UHADD|SRHADD|URHADD)v(8i8|16i8|4i16|8i16|2i32|4i32)|"
         "(USHL|SSHL)v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)|"
         "(USHLL|SSHLL)(v|v2)(8i8|16i8|4i16|8i16|2i32|4i32)_shift|"
         "(SMULL|UMULL)v((8|16)i8_v8i16|(4|8)i16_v4i32|(2|4)i32_v2i64)|"
         "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN|FCMEQ|FCMGT|FCMGE)v(2f32|4f32|2f64)|"
         "(FABS|FNEG|FSQRT)v(2f32|4f32|2f64)|"
         "(FCMEQ|FCMGT|FCMGE|FCMLT|FCMLE)v(2f32|4f32|2f64)rz|"
-        "FMULv(1i32|1i64|2f32|4f32|2f64)_indexed|"
+        "FMULv(1i32|1i64|2i32|4i32|2i64|2f32|4f32|2f64)_indexed|"
+        "FMOVv(2f32|4f32|2f64)_ns|"
         "(CNT|NOT)v(8i8|16i8)|(REV16|REV32|REV64)v(8i8|16i8|4i16|8i16|2i32|4i32)|"
         "(XTN|SQXTN|UQXTN|SQXTUN)(v|v2)(8i8|16i8|4i16|8i16|2i32|4i32)|"
         "(UZP|ZIP|TRN)[12]v(8i8|16i8|4i16|8i16|2i32|4i32|2i64)|"
@@ -203,13 +290,15 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "^((MOV|MOVSX|MOVZX|MOVSXD|LEA|ADD|ADC|SUB|SBB|AND|OR|XOR|CMP|TEST|"
         "INC|DEC|NEG|NOT|SHL|SHR|SAR|ROL|ROR|IMUL|MUL|IDIV|DIV|CMOV|SET|"
         "XCHG|XADD|CMPXCHG|LOCK_)[A-Za-z0-9_]*|L(XADD|CMPXCHG)(8|16|32|64)|"
+        "(BSF|BSR)(16|32|64)(rr|rm)|BSWAP(32|64)r|BT(16|32|64)(rr|ri8|mr|mi8)|"
         "(PUSH|POP)(16|32|64)[A-Za-z0-9_]*|JCC_[124]|JMP_[124]|"
         "(CDQ|CQO|CWD|CBW|CWDE|CDQE)|NOOP[A-Za-z0-9_]*|"
         "(MOVAPS|MOVUPS|MOVAPD|MOVUPD|MOVSS|MOVSD|MOVDQA|MOVDQU|MOVD|MOVQ|"
         "ADDSS|ADDSD|ADDPS|ADDPD|SUBSS|SUBSD|SUBPS|SUBPD|MULSS|MULSD|MULPS|MULPD|"
         "DIVSS|DIVSD|DIVPS|DIVPD|SQRTSS|SQRTSD|SQRTPS|SQRTPD|UCOMISS|UCOMISD|"
         "CVTSS2SD|CVTSD2SS|CVTSI2SS|CVTSI2SD|CVTTSS2SI|CVTTSD2SI|"
-        "PXOR|PAND|POR|PADD|PSUB|PMUL|PSLL|PSRL|PSRA|PSHUFD|PSHUFB|"
+        "PXOR|PAND|POR|PADD|PSUB|PMUL|PSLL|PSRL|PSRA|PSHUFD|PSHUFB|PSHUFLW|PSHUFHW|"
+        "PMOVMSKB|PINSRW|PEXTRW|"
         "XORPS|XORPD|ANDPS|ANDPD|ORPS|ORPD|SHUFPS|SHUFPD|UNPCK|PACK|PUNPCK|"
         "PCMPEQ|PCMPGT|PMIN|PMAX)[A-Za-z0-9_]*|COPY|KILL|IMPLICIT_DEF)$");
     return (Arm ? ArmProfile : X86Profile).match(Name);
@@ -306,6 +395,7 @@ public:
             ? F.getParent()->getNamedGlobal(F.getFnAttribute("llam.runtime.binding").getValueAsString()) : nullptr;
         if (Class != LLAM_LLPM2_LEGACY ||
             (EntryFlags & (LLAM_LLPM2_ENTRY_NATIVE_BOUNDARY | LLAM_LLPM2_ENTRY_RUNTIME_BRIDGE)) != 0U) {
+            if (!Arm && T.isOSWindows()) materializeWindowsStackProbes(MF, TII, TRI);
             materializeWindowsCallPadding(MF, TII);
         }
         uint64_t ISA = LLAM_LLPM2_ISA_BASE | LLAM_LLPM2_ISA_FP_SIMD;
@@ -353,6 +443,7 @@ public:
                 if (Arm && (Name.starts_with("LDADD") || Name.starts_with("LDCLR") ||
                     Name.starts_with("LDEOR") || Name.starts_with("LDSET") ||
                     Name.starts_with("SWP") || Name.starts_with("CAS"))) ISA |= LLAM_LLPM2_ISA_LSE;
+                if (Arm && Name.starts_with("LDAPR")) ISA |= LLAM_LLPM2_ISA_RCPC;
             }
         }
         if (Class != LLAM_LLPM2_LEGACY && !Failure.empty()) {

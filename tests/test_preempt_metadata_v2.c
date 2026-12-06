@@ -249,6 +249,28 @@ static void test_runtime_contract_binding(void) {
     CHECK(llam_llpm2_encode(&m, MAPPING, bytes, sizeof(bytes), &written) == -1 && errno == EINVAL);
 }
 
+static void test_rcpc_isa_admission(void) {
+    llam_llpm2_t m = fixture();
+    llam_llpm2_entry_t qualified[2];
+    memcpy(qualified, entries, sizeof(qualified));
+    qualified[0].required_isa |= LLAM_LLPM2_ISA_RCPC;
+    m.entries = qualified;
+
+    unsigned char bytes[BUFFER_BYTES];
+    size_t written, consumed;
+    CHECK(llam_llpm2_encode(&m, MAPPING, bytes, sizeof(bytes), &written) == 0);
+
+    llam_llpm2_t out = {0};
+    llam_llpm2_requirements_t r = requirements();
+    CHECK(llam_llpm2_parse(bytes, written, MAPPING, 0U, 0U, &r, &out, &consumed) ==
+          LLAM_PREEMPT_METADATA_UNSUPPORTED);
+    r.available_isa |= LLAM_LLPM2_ISA_RCPC;
+    CHECK(llam_llpm2_parse(bytes, written, MAPPING, 0U, 0U, &r, &out, &consumed) ==
+          LLAM_PREEMPT_METADATA_OK);
+    CHECK(out.entries[0].required_isa == qualified[0].required_isa && consumed == written);
+    llam_llpm2_destroy(&out);
+}
+
 int main(void) {
     llam_llpm2_t m = fixture();
     unsigned char bytes[BUFFER_BYTES] = {0};
@@ -258,6 +280,7 @@ int main(void) {
     test_roundtrip_and_bounds(bytes, size);
     test_mutations(bytes, size);
     test_optional_and_profile(bytes, size);
+    test_rcpc_isa_admission();
     test_runtime_contract_binding();
     puts("LLPM v2 bounds, identities, execution classes and unsafe PC tests passed");
     return 0;

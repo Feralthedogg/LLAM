@@ -439,8 +439,7 @@ void lowerMemoryPatterns(Module &M) {
     for (Function &F : M) {
         for (Instruction &I : instructions(F)) {
             auto *Pattern = dyn_cast<MemSetPatternInst>(&I);
-            if (Pattern != nullptr && !Pattern->isVolatile() &&
-                Pattern->getDestAddressSpace() == 0U &&
+            if (Pattern != nullptr && Pattern->getDestAddressSpace() == 0U &&
                 !M.getDataLayout().getTypeStoreSize(Pattern->getValue()->getType()).isScalable()) {
                 Patterns.push_back(Pattern);
             }
@@ -448,7 +447,7 @@ void lowerMemoryPatterns(Module &M) {
     }
     for (MemSetPatternInst *Pattern : Patterns) {
         // Do not leave late target lowering free to introduce a libc call.
-        // LLVM's expansion preserves element count, alignment, and bit layout.
+        // The element-wise expansion preserves alignment and volatile stores.
         expandMemSetPatternAsLoop(Pattern);
         Pattern->eraseFromParent();
     }
@@ -465,6 +464,7 @@ bool qualifiedIntrinsic(const Function &F) {
     case Intrinsic::fshl:
     case Intrinsic::fshr:
     case Intrinsic::fabs:
+    case Intrinsic::bswap:
     case Intrinsic::ubsantrap:
     case Intrinsic::returnaddress:
     case Intrinsic::experimental_cttz_elts:
@@ -485,6 +485,16 @@ bool qualifiedIntrinsic(const Function &F) {
            Name.starts_with("llvm.ssub.sat.") || Name.starts_with("llvm.vector.reduce.") ||
            Name.starts_with("llvm.abs.") || Name.starts_with("llvm.ctpop.") ||
            Name.starts_with("llvm.ctlz.") || Name.starts_with("llvm.cttz.");
+}
+
+void requireVerifiableCodegen(Module &M) {
+    for (Function &F : M) {
+        if (!F.hasFnAttribute("llam.managed.class")) continue;
+        // Run these restrictions after IR optimization. Data lookup tables
+        // and recursion already reduced to loops need ordinary code only.
+        F.addFnAttr("no-jump-tables", "true");
+        F.addFnAttr("disable-tail-calls", "true");
+    }
 }
 
 unsigned localEffects(Function &F,
@@ -832,9 +842,6 @@ public:
                         else B.CreateRet(Foreign);
                     }
                 }
-                // LLVM 23's MIR reader cannot reload a serialized nomerge
-                // call. IR optimization has already preserved report sites.
-                if (Sanitizer) Call->removeFnAttr(Attribute::NoMerge);
                 if (FatalReport) Call->setDoesNotReturn();
                 Call->setCalledFunction(Bridge);
                 F->setMemoryEffects(MemoryEffects::unknown());
@@ -942,6 +949,7 @@ public:
             B.CreateCall(Fail);
             B.CreateUnreachable();
         }
+        requireVerifiableCodegen(M);
         return PreservedAnalyses::none();
     }
 };

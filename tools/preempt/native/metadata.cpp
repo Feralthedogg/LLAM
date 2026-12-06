@@ -148,7 +148,8 @@ RecordData parseRecord(const Image &image, StringRef record, uint64_t address) {
     requirements.runtime_minor = 2;
     requirements.toolchain_id = LLAM_LLPM2_PROFILE_LLVM23;
     requirements.available_isa = LLAM_LLPM2_ISA_BASE | LLAM_LLPM2_ISA_FP_SIMD;
-    if (image.arch == LLAM_PREEMPT_METADATA_ARCH_AARCH64) requirements.available_isa |= LLAM_LLPM2_ISA_LSE;
+    if (image.arch == LLAM_PREEMPT_METADATA_ARCH_AARCH64)
+        requirements.available_isa |= LLAM_LLPM2_ISA_LSE | LLAM_LLPM2_ISA_RCPC;
     RecordData parsed(new llam_llpm2_t{});
     size_t consumed = 0;
     const auto result = llam_llpm2_parse(record.data(), record.size(), address, 0, 0, &requirements, parsed.get(), &consumed);

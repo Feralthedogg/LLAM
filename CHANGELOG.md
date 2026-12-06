@@ -1,5 +1,30 @@
 # LLAM ChangeLog
 
+## 3.1.0
+
+### Added
+
+* expand managed qualification for LLVM byte swaps, volatile pattern fills,
+  fixed x86-64 and AArch64 SIMD, and AArch64 RCpc loads with a native CPU check.
+* qualify inlined aggregates, LLVM lookup tables and tail recursion converted
+  to loops. Preserve distinct call sites through LLVM 23 machine layout.
+* generate fixed Win64 stack probes within the SEH prologue limit. Verify each
+  installed native SDK by compiling, sealing, and executing a managed task
+  that uses a 64 KiB local array.
+
+### Changed
+
+* yield at automatic safepoints for runnable peers and expired timers. Reduce
+  polling after repeated empty managed scheduling rounds.
+* exercise blocking foreign-call cancellation and bounded file transfers on
+  native platforms. Check worker offlining on CI hosts with at least six CPUs.
+* build and package the managed producer and verifier on macOS ARM64. Reuse
+  the tested Intel LLVM toolchain for a tagged release with the same source tree.
+
+### Fixed
+
+* guard Magic2 graph and executor lifetimes during teardown.
+
 ## 3.0.1
 
 ### Added

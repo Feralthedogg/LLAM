@@ -28,6 +28,11 @@ poll ABI is unchanged. Poll timeout returns 0; byte and connect timeout returns
 and [Embed LLAM](../../guides/embedding.md#compose-cancellation-and-budgets) for
 endpoint restrictions.
 
+POSIX regular files support scoped reads and writes through a private transfer
+buffer of up to 64 KiB per call. An in-flight system call may still complete
+after a timeout, including changing the file or its shared offset. On Windows
+use a HANDLE opened for overlapped I/O with the scoped handle APIs.
+
 | API | Purpose |
 | --- | --- |
 | `llam_wait_opts_init` | Fill wait options with ABI-safe defaults. |

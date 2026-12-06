@@ -106,7 +106,7 @@ Or:
 make package
 ```
 
-Tag pushes such as `v3.0.1` build and publish `.tar.xz` archives for Linux x86_64,
+Tag pushes such as `v3.1.0` build and publish `.tar.xz` archives for Linux x86_64,
 Linux aarch64, macOS x86_64, and macOS arm64, plus a native Windows x86_64 `.zip`,
 through `.github/workflows/release.yml`.
 
@@ -114,8 +114,17 @@ Release SDKs include public headers, static and shared runtime libraries,
 consumer metadata, examples, and the managed producer and verifier. Each target
 builds and tests its SDK with the matching LLVM toolchain. The workflow publishes
 the checksum manifest and install scripts after the five archive jobs pass.
+Manual release workflow runs on a development branch can qualify one archive
+with the `target` input.
 Linux x86-64 packages can also include the legacy metadata tools selected by
 `LLAM_PREEMPT_TOOLING`. The release fixture checks the tooling manifest.
+
+Managed SDK integration runs the blocking foreign-call cancellation cases on
+Linux, macOS, and Windows. It also runs the bounded regular-file cases through
+`test_connect_io` on POSIX and `test_windows_handle_io` on Windows. The POSIX
+stress workflow verifies a drop in the online-worker count on runners with at
+least six available CPUs. The stress log records the observed low and high
+counts.
 
 ## Preemption capability gate
 

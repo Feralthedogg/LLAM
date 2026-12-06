@@ -221,7 +221,7 @@ read runtime internals. See [Security model](../reference/security/index.md).
 ## Owned task scopes
 
 ABI 2.5 adds [owned scopes and typed outcomes](../reference/api/scopes.md) for
-embedders that need separate execution ownership and result ownership. The 3.0.1
+embedders that need separate execution ownership and result ownership. The 3.1.0
 SDK provides ABI 2.7. Create a scope on the explicit runtime, submit owned
 arguments and retain futures. On cancellation, use a scope cleanup deadline;
 `llam_scope_cancel_and_drain_until` shields the caller's cancelled request budget

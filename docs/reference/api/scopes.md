@@ -1,7 +1,7 @@
 # Owned scopes and typed outcomes
 
-!!! note "Available in LLAM 3.0.1"
-    These APIs require headers and runtime with ABI **2.5** or newer. The 3.0.1
+!!! note "ABI requirements"
+    These APIs require headers and runtime with ABI **2.5** or newer. The 3.1.0
     SDK provides ABI 2.7. Dynamic bindings must check the ABI minor and resolve
     the required symbols first.
 

@@ -89,6 +89,28 @@ cmake --build build-managed -j4
 cmake --install build-managed --prefix "$PWD/sdk"
 ```
 
+The managed profile covers LLVM byte swaps of 16, 32, 64, and 128 bit integers.
+A one byte value needs no instruction. Memory pattern fills in the default
+address space use an element loop that preserves the requested store order,
+alignment, and volatile access. Fixed SIMD operations stay within the XMM
+registers on x86-64 and the NEON registers on AArch64. The object and image
+verifiers check the emitted instructions and registers regardless of the
+original intrinsic. On Intel macOS, the managed driver's default CPU target
+is LLVM's baseline `x86-64`.
+On AArch64, acquire loads can use LDAPR when the LLVM target enables RCpc.
+The image records a CPU feature requirement, and each native worker must
+report that feature before the runtime admits the image. Use the 3.1.0 producer,
+verifier, and runtime together for RCpc images.
+LLVM may inline aggregates, reduce recursion to loops, and turn constant
+switch results into data lookups before qualification. Native code generation
+keeps call return sites and uses direct branch targets, so the verifier can
+check every transfer of control. The driver preserves LLVM's `nomerge`
+directive through block layout and removes the printer flag before the
+LLVM 23 MIR reader sees it.
+On Win64, the producer materializes fixed frame stack probes when the
+resulting prologue fits the SEH unwind record. The probe and stack
+adjustment remain outside the set of preemptible instruction addresses.
+
 Compile task translation units with the installed driver and use the driver
 again for the final link. Compile host setup code in native mode. For a POSIX
 shared-library SDK:
@@ -165,6 +187,11 @@ verifier built against MSYS2 UCRT64 LLVM 23.1. Put that matching toolchain on
 `PATH` for the DLL dependencies. The integration workflow exercises sealed PE
 admission through the ordinary constructor in both Visual Studio and MinGW
 runtime builds.
+
+Release CI installs each native archive and uses its managed driver and verifier
+to build and run a sealed task with a 64 KiB local array. The fixture selects
+`LLAM_STACK_CLASS_LARGE` so the frame has space for call and runtime overhead.
+It also checks the installed library's release version and ABI.
 
 ## Required compiler and SDK CI
 

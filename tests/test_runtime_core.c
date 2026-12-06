@@ -920,6 +920,102 @@ static int test_runtime_handle_api(void) {
     return 0;
 }
 
+typedef struct safepoint_pressure_state {
+    bool peer_ran;
+    bool peer_ran_at_safepoint;
+    bool timer_fired;
+    bool timer_fired_at_safepoint;
+    bool joined;
+    bool pressure_uses_timer_deadline;
+} safepoint_pressure_state_t;
+
+static void safepoint_pressure_peer(void *arg) {
+    safepoint_pressure_state_t *state = arg;
+    state->peer_ran = true;
+    state->timer_fired = llam_sleep_ns(100000000ULL) == 0;
+}
+
+static bool queue_safepoint_pressure_peer(llam_shard_t *shard) {
+    llam_processor_queue_access_t access;
+    llam_task_t *peer;
+    bool queued = false;
+
+    if (!llam_processor_queue_access_lock(&shard->processor, &access)) {
+        return false;
+    }
+    peer = llam_norm_queue_pop_owner_locked(shard, &access);
+    if (peer != NULL) {
+        queued = llam_queue_commit_bounded_locked(shard, &shard->processor.hot_q,
+                                                  LLAM_HOT_QUEUE_CAP, peer) ==
+                 LLAM_QUEUE_COMMIT_LOCAL;
+    }
+    pthread_mutex_unlock(&shard->lock);
+    return queued;
+}
+
+static void safepoint_pressure_root(void *arg) {
+    safepoint_pressure_state_t *state = arg;
+    llam_shard_t *shard = g_llam_tls_shard;
+    llam_task_t *peer = llam_spawn(safepoint_pressure_peer, state, NULL);
+
+    if (peer == NULL) {
+        return;
+    }
+    /* The peer is the only queued task. Move it to the lane used by hot wakeups. */
+    if (queue_safepoint_pressure_peer(shard)) {
+        const uint64_t until = llam_now_ns() + 100000000ULL;
+
+        llam_drain_shard_wake(shard);
+        do {
+            llam_task_safepoint();
+        } while (!state->peer_ran && llam_now_ns() < until);
+        state->peer_ran_at_safepoint = state->peer_ran;
+    }
+    if (state->peer_ran_at_safepoint) {
+        const uint64_t until = llam_now_ns() + 1000000000ULL;
+
+        llam_kick_shard(shard);
+        pthread_mutex_lock(&shard->lock);
+        const llam_timer_node_t *timer = shard->processor.timers;
+        state->pressure_uses_timer_deadline = timer != NULL && timer->deadline_ns != 0U &&
+            !llam_shard_preempt_pressure_locked(shard, timer->deadline_ns - 1U) &&
+            llam_shard_preempt_pressure_locked(shard, timer->deadline_ns);
+        pthread_mutex_unlock(&shard->lock);
+        while (!state->timer_fired && llam_now_ns() < until) {
+            llam_task_safepoint();
+        }
+        state->timer_fired_at_safepoint = state->timer_fired;
+    }
+    state->joined = llam_join(peer) == 0;
+}
+
+static int test_safepoint_yields_for_ready_work(void) {
+    const llam_runtime_opts_t opts = {
+        .deterministic = 1U,
+        .preempt_mode = LLAM_PREEMPT_AUTO,
+        .preempt_quantum_ns = 100000U,
+        .profile = LLAM_RUNTIME_PROFILE_DEBUG_SAFE,
+    };
+    safepoint_pressure_state_t state = {0};
+    llam_runtime_t *runtime = NULL;
+    llam_task_t *root;
+    int rc = 0;
+
+    if (llam_runtime_create_compat(&opts, sizeof(opts), &runtime) != 0) {
+        return test_fail_errno("safepoint pressure runtime creation failed");
+    }
+    root = llam_runtime_spawn_ex(runtime, safepoint_pressure_root, &state, NULL, 0U);
+    if (root == NULL || llam_runtime_run_handle(runtime) != 0 || llam_join(root) != 0) {
+        rc = test_fail_errno("safepoint pressure runtime execution failed");
+    } else if (!state.joined || !state.peer_ran_at_safepoint) {
+        rc = test_fail("automatic safepoint did not run the hot-queue peer");
+    } else if (!state.pressure_uses_timer_deadline || !state.timer_fired_at_safepoint) {
+        rc = test_fail("automatic safepoint did not distinguish future and due timers");
+    }
+    llam_runtime_destroy(runtime);
+    return rc;
+}
+
 static int test_runtime_lifecycle_and_task_contracts(void) {
     core_state_t state;
     llam_runtime_opts_t runtime_opts;
@@ -5581,6 +5677,7 @@ int main(void) {
     RUN_RUNTIME_CORE_TEST(test_runtime_env_flags_accept_false_tokens);
 #endif
     RUN_RUNTIME_CORE_TEST(test_runtime_handle_api);
+    RUN_RUNTIME_CORE_TEST(test_safepoint_yields_for_ready_work);
     RUN_RUNTIME_CORE_TEST(test_runtime_lifecycle_and_task_contracts);
     RUN_RUNTIME_CORE_TEST(test_request_stop_returns_success);
     RUN_RUNTIME_CORE_TEST(test_shutdown_from_task_requests_stop);

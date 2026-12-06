@@ -468,9 +468,33 @@ static LLAM_NOINLINE bool llam_managed_compatibility_idle(llam_managed_executor_
     return true;
 }
 
+enum {
+    LLAM_MANAGED_RETRY_NS = 100000,
+    LLAM_MANAGED_IDLE_RETRY_LIMIT_NS = 400000,
+};
+
+static void llam_managed_retry_empty(llam_managed_executor_t *worker_run,
+                                     const llam_shard_t *shard, long *idle_ns) {
+    const llam_managed_run_t *run = worker_run->run;
+    llam_runtime_t *runtime = run->runtime;
+    const bool native_ready = run->ops != NULL && run->ops->worker_needs_processor != NULL &&
+        run->ops->worker_needs_processor(worker_run->worker, run->adapter_data);
+    const bool backoff = worker_run->worker->role == LLAM_WORKER_ROLE_PRIMARY &&
+        !native_ready && !llam_managed_foreign_return_pending(runtime) &&
+        atomic_load_explicit(&shard->processor.timer_count, memory_order_acquire) == 0U &&
+        !atomic_load_explicit(&runtime->stop_requested, memory_order_acquire) &&
+        !atomic_load_explicit(&runtime->shutdown_requested, memory_order_acquire);
+
+    const struct timespec delay = {.tv_sec = 0, .tv_nsec = backoff ? *idle_ns : LLAM_MANAGED_RETRY_NS};
+    *idle_ns = backoff && delay.tv_nsec < LLAM_MANAGED_IDLE_RETRY_LIMIT_NS ?
+        delay.tv_nsec * 2 : delay.tv_nsec;
+    (void)nanosleep(&delay, NULL);
+}
+
 void llam_managed_scheduler_loop(llam_managed_executor_t *worker_run) {
     llam_managed_run_t *run = worker_run->run;
     llam_runtime_t *runtime = run->runtime;
+    long idle_ns = LLAM_MANAGED_RETRY_NS;
 
     for (;;) {
         llam_processor_owner_ticket_t ticket = {0};
@@ -547,7 +571,8 @@ void llam_managed_scheduler_loop(llam_managed_executor_t *worker_run) {
         if (shard == NULL) {
             /* More Ms than Ps is normal. This bounded scheduler wait neither
              * holds P nor prevents its native service callbacks from running. */
-            const struct timespec delay = {.tv_sec = 0, .tv_nsec = 100000L};
+            idle_ns = LLAM_MANAGED_RETRY_NS;
+            const struct timespec delay = {.tv_sec = 0, .tv_nsec = LLAM_MANAGED_RETRY_NS};
             (void)nanosleep(&delay, NULL);
             continue;
         }
@@ -559,10 +584,10 @@ void llam_managed_scheduler_loop(llam_managed_executor_t *worker_run) {
             llam_managed_return_processor(shard, worker_run->worker, &ticket, draining);
             /* READY can be affine to a different M even when this P's ordinary
              * queues are empty. Never sleep retaining the P that M needs. */
-            const struct timespec delay = {.tv_sec = 0, .tv_nsec = 100000L};
-            (void)nanosleep(&delay, NULL);
+            llam_managed_retry_empty(worker_run, shard, &idle_ns);
             continue;
         }
+        idle_ns = LLAM_MANAGED_RETRY_NS;
 #if defined(LLAM_ENABLE_TEST_HOOKS)
         llam_watchdog_test_scheduler_point(shard, task, LLAM_WATCHDOG_TEST_DEQUEUE);
 #endif
