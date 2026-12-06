@@ -27,17 +27,21 @@
  */
 
 #include "runtime_internal.h"
+#include "managed_scheduler.h"
 
-static bool llam_preempt_queue_pressure(const llam_shard_t *shard) {
+static bool llam_preempt_ready_pressure(const llam_shard_t *shard) {
     llam_runtime_t *rt = shard->runtime;
 
+    /* The wake hint can stay set after dispatch. Check the work it signals. */
     return atomic_load_explicit(&shard->processor.inject_depth, memory_order_acquire) != 0U ||
            llam_norm_queue_depth(shard) != 0U ||
            llam_async_preempt_ready_depth(shard) != 0U ||
-           atomic_load_explicit(llam_processor_event_pending_const(&shard->processor),
-                                memory_order_acquire) != 0U ||
+           llam_managed_foreign_return_pending(rt) ||
            llam_runtime_overflow_depth(rt) != 0U ||
-           atomic_load_explicit(&rt->block_pending, memory_order_acquire) != 0U;
+           atomic_load_explicit(&rt->block_pending, memory_order_acquire) != 0U ||
+           atomic_load_explicit(&shard->merge_pause_requested, memory_order_acquire) != 0U ||
+           atomic_load_explicit(&rt->stop_requested, memory_order_acquire) ||
+           atomic_load_explicit(&rt->shutdown_requested, memory_order_acquire);
 }
 
 static bool llam_preempt_local_pressure_locked(const llam_shard_t *shard, uint64_t now_ns) {
@@ -48,14 +52,14 @@ static bool llam_preempt_local_pressure_locked(const llam_shard_t *shard, uint64
 }
 
 bool llam_shard_preempt_pressure_locked(const llam_shard_t *shard, uint64_t now_ns) {
-    return llam_preempt_queue_pressure(shard) ||
+    return llam_preempt_ready_pressure(shard) ||
            llam_preempt_local_pressure_locked(shard, now_ns);
 }
 
 static bool llam_safepoint_preempt_pressure(llam_shard_t *shard, uint64_t now_ns) {
     bool pressure;
 
-    if (llam_preempt_queue_pressure(shard)) {
+    if (llam_preempt_ready_pressure(shard)) {
         return true;
     }
     /* The next clock sample can retry a contended queue without blocking G. */

@@ -54,8 +54,11 @@ bool llam_dynamic_trace_enabled(void) {
  * pressure gate for diagnostics.
  */
 static bool llam_watchdog_preempt_pressure_locked(const llam_shard_t *shard, uint64_t now_ns) {
+    /* A missed safepoint may still warrant one recovery nudge for a wake. */
     return shard->runtime->preempt_mode == LLAM_PREEMPT_STRICT ||
-           llam_shard_preempt_pressure_locked(shard, now_ns);
+           llam_shard_preempt_pressure_locked(shard, now_ns) ||
+           atomic_load_explicit(llam_processor_event_pending_const(&shard->processor),
+                                memory_order_acquire) != 0U;
 }
 
 /**

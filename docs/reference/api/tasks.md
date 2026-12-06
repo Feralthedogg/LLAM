@@ -21,8 +21,8 @@ task handle is consumed by one successful join or one detach.
 | `llam_task_set_class` | Change the current task scheduler class. |
 
 In automatic mode, a task that polls beyond its time budget gives the scheduler
-a turn when work is ready. Runnable peers, pending wakeups, and timers that have
-reached their deadline all count as pressure.
+a turn for runnable peers, returning foreign calls, and timers that have
+reached their deadline.
 
 ## Task results
 
