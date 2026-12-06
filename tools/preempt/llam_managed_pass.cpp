@@ -439,8 +439,7 @@ void lowerMemoryPatterns(Module &M) {
     for (Function &F : M) {
         for (Instruction &I : instructions(F)) {
             auto *Pattern = dyn_cast<MemSetPatternInst>(&I);
-            if (Pattern != nullptr && !Pattern->isVolatile() &&
-                Pattern->getDestAddressSpace() == 0U &&
+            if (Pattern != nullptr && Pattern->getDestAddressSpace() == 0U &&
                 !M.getDataLayout().getTypeStoreSize(Pattern->getValue()->getType()).isScalable()) {
                 Patterns.push_back(Pattern);
             }
@@ -448,7 +447,7 @@ void lowerMemoryPatterns(Module &M) {
     }
     for (MemSetPatternInst *Pattern : Patterns) {
         // Do not leave late target lowering free to introduce a libc call.
-        // LLVM's expansion preserves element count, alignment, and bit layout.
+        // The element-wise expansion preserves alignment and volatile stores.
         expandMemSetPatternAsLoop(Pattern);
         Pattern->eraseFromParent();
     }
@@ -465,6 +464,7 @@ bool qualifiedIntrinsic(const Function &F) {
     case Intrinsic::fshl:
     case Intrinsic::fshr:
     case Intrinsic::fabs:
+    case Intrinsic::bswap:
     case Intrinsic::ubsantrap:
     case Intrinsic::returnaddress:
     case Intrinsic::experimental_cttz_elts:

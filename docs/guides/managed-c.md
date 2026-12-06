@@ -89,6 +89,14 @@ cmake --build build-managed -j4
 cmake --install build-managed --prefix "$PWD/sdk"
 ```
 
+The managed profile covers LLVM byte swaps of 16, 32, 64, and 128 bit integers.
+A one byte value needs no instruction. Memory pattern fills in the default
+address space use an element loop that preserves the requested store order,
+alignment, and volatile access. Fixed SIMD operations stay within the XMM
+registers on x86-64 and the NEON registers on AArch64. The object and image
+verifiers check the emitted instructions and registers regardless of the
+original intrinsic.
+
 Compile task translation units with the installed driver and use the driver
 again for the final link. Compile host setup code in native mode. For a POSIX
 shared-library SDK:

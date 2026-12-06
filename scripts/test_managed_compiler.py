@@ -289,13 +289,33 @@ class ManagedCompilerTests(unittest.TestCase):
         self.assertEqual(addresses[0], addresses[1])
         verify(output, self.llvm / "llvm-objdump")
 
-    def test_aarch64_intrinsics_and_fixed_simd_profile(self) -> None:
-        if self.image.architecture != 2:
-            self.skipTest("AArch64 opcode profile")
-        output = self.work / "intrinsics"
-        result = self.driver(str(ROOT / "tests/fixtures/managed/intrinsics.c"), "-o", str(output))
+    def test_scalar_intrinsics_and_fixed_simd_profile(self) -> None:
+        fixture = ROOT / "tests/fixtures/managed/intrinsics.c"
+        output = self.work / ("intrinsics.exe" if os.name == "nt" else "intrinsics")
+        args = [str(fixture), "-o", str(output)]
+        if os.name == "nt":
+            source = self.work / "intrinsics-main.c"
+            source.write_text("int check_intrinsic_profile(void);\n"
+                              "int main(void) { return check_intrinsic_profile(); }\n")
+            native = source.with_suffix(".o")
+            subprocess.run([str(self.llvm / "clang"), "-c", str(source), "-o", str(native)],
+                           check=True, timeout=10)
+            args.extend(("-DLLAM_FIXTURE_NO_MAIN", str(native)))
+        result = self.driver(*args)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(subprocess.run([str(output)], check=False, timeout=10).returncode, 0)
+
+    def test_pattern_lowering_preserves_volatile_store(self) -> None:
+        fixture = ROOT / "tests/fixtures/managed/intrinsics.c"
+        ir = subprocess.check_output([str(self.llvm / "clang"), *self.native_flags, "-O2",
+                                      "-DLLAM_FIXTURE_NO_MAIN", f"-fpass-plugin={self.plugin}",
+                                      "-S", "-emit-llvm", str(fixture), "-o", "-"],
+                                     env=self.env, text=True, timeout=20)
+        body = re.search(r"define [^\n]*@fill_volatile\.llam\.body\([^\n]*\{(.*?)^}",
+                         ir, flags=re.DOTALL | re.MULTILINE)
+        self.assertIsNotNone(body, "volatile pattern producer lacks a managed body")
+        self.assertIn("store volatile i32 ", body[1])
+        self.assertNotIn("memset.pattern", body[1])
 
     def test_fast_and_global_instruction_selectors_through_final_seal(self) -> None:
         source = self.work / "selectors.c"

@@ -661,15 +661,18 @@ ARM_SAFE = re.compile(
     r"fcmp|fcmpe|fcsel|fcvt|scvtf|ucvtf|fcvtzs|fcvtzu|fmadd|fmsub|fnmadd|fnmsub|"
     r"dup|ins|umov|smov|ext|movi|mvni|addv|addp|uaddlv|saddlv|cnt|rev64|"
     r"xtn2?|sqxtn2?|uqxtn2?|sqxtun2?|uzp[12]|zip[12]|trn[12]|"
-    r"cmeq|cmgt|cmge|cmlt|cmle|cmhi|cmhs|cmtst|shl|ushl|sshl|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
+    r"cmeq|cmgt|cmge|cmlt|cmle|cmhi|cmhs|cmtst|shl|ushl|sshl|ushr|sshr|"
+    r"shadd|uhadd|srhadd|urhadd|ushll2?|sshll2?|uxtl2?|sxtl2?|smax|smin|umax|umin|"
     r"sqadd|sqsub|uqadd|uqsub|bsl|bit|bif|umaxv|uminv|fcmeq|fcmgt|fcmge|fcmlt|fcmle|fccmp|fccmpe)$")
 X86_SAFE = re.compile(
     r"^((mov|lea|add|adc|sub|sbb|and|or|xor|cmp|test|inc|dec|neg|not|shl|shr|shld|shrd|sar|rol|ror|"
     r"imul|mul|idiv|div|xchg|xadd|cmpxchg)[bwlq]?|movabsq|mov[sz](bw|bl|bq|wl|wq|lq)|"
     r"cmpxchg(8b|16b)|cmov[a-z]+|set[a-z]+|push[wq]?|pop[wq]?|j[a-z]+|"
-    r"cdq|cqo|cwd|cbw|cwde|cdqe|cltq|cqto|cltd|nop[wql]?|"
+    r"(bsf|bsr|bt|tzcnt)[wlq]?|bswap[lq]?|cdq|cqo|cwd|cbw|cwde|cdqe|cwtl|cltq|cqto|cltd|nop[wql]?|"
     r"(mov|add|sub|mul|div|sqrt|min|max|xor|and|or|shuf|unpck[lh])(ss|sd|ps|pd)|"
-    r"mov(aps|ups|apd|upd|dqa|dqu|d|q)|ucomis[sd]|cvt(ss2sd|sd2ss|si2ss[q]?|si2sd[q]?)|"
+    r"mov(aps|ups|apd|upd|dqa|dqu|lps|hps|lhps|hlps|mskps|mskpd|d|q)|"
+    r"pmovmskb|pinsrw|pextrw|ucomis[sd]|cmp(eq|lt|le|unord|neq|nlt|nle|ord)?(ss|sd|ps|pd)|"
+    r"cvt(ss2sd|sd2ss|si2ss[q]?|si2sd[q]?)|"
     r"cvtts[sd]2si[q]?|(pxor|pand|pandn|por)|"
     r"(padd|psub|pmul|psll|psrl|psra|pshuf|pack|punpck|pcmpeq|pcmpgt|pmin|pmax)[a-z0-9]+)$")
 
