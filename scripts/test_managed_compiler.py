@@ -334,6 +334,12 @@ class ManagedCompilerTests(unittest.TestCase):
         self.assertTrue(any(entry.required_isa & ISA_RCPC for entry in entries),
                         "LDAPR did not produce a runtime ISA requirement")
 
+    def test_intel_darwin_default_qualifies_optimized_recursion(self) -> None:
+        fixture = ROOT / "tests/fixtures/managed/kernels.c"
+        output = self.work / "intel-darwin-kernels.o"
+        result = self.driver("--target=x86_64-apple-macos15.0", "-c", str(fixture), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+
     def test_nomerge_calls_remain_distinct_after_the_mir_round_trip(self) -> None:
         source = self.work / "nomerge.c"
         source.write_text(

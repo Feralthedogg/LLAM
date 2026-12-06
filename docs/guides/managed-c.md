@@ -95,7 +95,8 @@ address space use an element loop that preserves the requested store order,
 alignment, and volatile access. Fixed SIMD operations stay within the XMM
 registers on x86-64 and the NEON registers on AArch64. The object and image
 verifiers check the emitted instructions and registers regardless of the
-original intrinsic.
+original intrinsic. On Intel macOS, the managed driver's default CPU target
+is LLVM's baseline `x86-64`.
 On AArch64, acquire loads can use LDAPR when the LLVM target enables RCpc.
 The image records a CPU feature requirement, and each native worker must
 report that feature before the runtime admits the image. Use the 3.1.0 producer,

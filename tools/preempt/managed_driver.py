@@ -226,6 +226,10 @@ def target_profile_flags(inv: Invocation, triple: str) -> list[str]:
         # An LL/SC reservation cannot survive capture, and outlined atomics
         # introduce native helper calls. Emit LSE where an atomic needs it.
         profile_flags.extend(("-Xclang", "-target-feature", "-Xclang", "+lse"))
+    elif triple.startswith("x86_64-apple-") and not any(flag.startswith("-march=") for flag in inv.compile_flags):
+        # Clang defaults to Penryn on Intel Darwin, which can select SSE4.1
+        # instructions outside the baseline managed opcode profile.
+        profile_flags.append("-march=x86-64")
     return profile_flags
 
 
