@@ -695,6 +695,68 @@ static int test_process_capture(void) {
     return 0;
 }
 
+typedef struct bounded_file_state {
+    llam_handle_t handle;
+    int error;
+} bounded_file_state_t;
+
+static void bounded_file_task(void *arg) {
+    bounded_file_state_t *state = arg;
+    llam_wait_opts_t wait = {.deadline_ns = llam_now_ns() + 5000000000ULL};
+    const char payload[] = "bounded";
+    char received[sizeof(payload)] = {0};
+
+    if (llam_write_handle_ex(state->handle, payload, sizeof(payload), &wait, sizeof(wait)) !=
+        (ssize_t)sizeof(payload)) {
+        state->error = errno != 0 ? errno : EIO;
+        return;
+    }
+    llam_wait_opts_t expired = {.deadline_ns = llam_now_ns()};
+    if (llam_read_handle_ex(state->handle, received, sizeof(received), &expired, sizeof(expired)) != -1 ||
+        errno != ETIMEDOUT || received[0] != '\0') {
+        state->error = EIO;
+        return;
+    }
+    if (llam_read_handle_ex(state->handle, received, sizeof(received), &wait, sizeof(wait)) !=
+        (ssize_t)sizeof(received) || memcmp(received, payload, sizeof(payload)) != 0) {
+        state->error = errno != 0 ? errno : EIO;
+    }
+}
+
+static int test_bounded_regular_file(void) {
+    char temp_dir[MAX_PATH];
+    char path[MAX_PATH];
+    DWORD dir_size = GetTempPathA(MAX_PATH, temp_dir);
+    llam_runtime_opts_t options = {.deterministic = 1U};
+    llam_runtime_t *runtime = NULL;
+    int result = 1;
+
+    if (dir_size == 0 || dir_size >= MAX_PATH || GetTempFileNameA(temp_dir, "llm", 0, path) == 0) {
+        errno = EIO;
+        return fail_errno("bounded HANDLE temporary path");
+    }
+    HANDLE file = CreateFileA(path, GENERIC_READ | GENERIC_WRITE, 0, NULL, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_OVERLAPPED | FILE_FLAG_DELETE_ON_CLOSE,
+                              NULL);
+    if (file == INVALID_HANDLE_VALUE) {
+        errno = winerr_to_errno(GetLastError());
+        DeleteFileA(path);
+        return fail_errno("bounded HANDLE file open");
+    }
+    bounded_file_state_t state = {.handle = (llam_handle_t)file};
+    if (llam_runtime_create_compat(&options, sizeof(options), &runtime) == 0) {
+        llam_task_t *task = llam_runtime_spawn_ex(runtime, bounded_file_task, &state, NULL, 0U);
+        if (task != NULL && llam_runtime_run_handle(runtime) == 0 && llam_join(task) == 0) {
+            result = state.error == 0 ? 0 : 1;
+            errno = state.error;
+        }
+    }
+    if (result != 0) fail_errno("bounded overlapped regular-file I/O");
+    llam_runtime_destroy(runtime);
+    CloseHandle(file);
+    return result;
+}
+
 int main(int argc, char **argv) {
     if (argc == 3 && strcmp(argv[1], "--process-child") == 0) {
         fputs(argv[2], stdout);
@@ -702,6 +764,7 @@ int main(int argc, char **argv) {
         return 7;
     }
     if (test_process_capture() != 0) return fail_errno("process output");
+    if (test_bounded_regular_file() != 0) return 1;
     windows_handle_state_t state;
     llam_runtime_opts_t opts;
     llam_task_t *reader;

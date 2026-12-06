@@ -79,7 +79,7 @@ jobs:
             llam_managed_verify llam_managed_pass llam_runtime llam_runtime_shared \
             llam_preempt_metadata_inspect test_managed_async_compiler test_managed_foreign_internal \
             test_managed_linux_compiler test_preempt_metadata_v2 test_execution_controls \
-            test_async_context_linux_arm64 demo stress bench server server_lossless server_flood
+            test_async_context_linux_arm64 test_connect_io demo stress bench server server_lossless server_flood
       - name: Produce the Intel Mach-O capture fixture
         if: matrix.arch == 'x86_64'
         run: |
@@ -106,7 +106,7 @@ jobs:
           LLAM_TEST_ASYNC_CAPTURE_DIAGNOSTICS: "1"
         run: |
           ctest --test-dir build/managed-integration --output-on-failure --timeout 90 \
-            --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler(_migration)?|linux_compiler(_migration)?)|preempt_metadata_v2|local_executor_native|portable_child_progress|async_context_linux_arm64)$'
+            --no-tests=error -R '^test_(managed_(compiler|native_verify|runtime_contracts|sdk|foreign_internal|async_compiler(_migration)?|linux_compiler(_migration)?)|connect_io|preempt_metadata_v2|local_executor_native|portable_child_progress|async_context_linux_arm64)$'
           if [ "${{ matrix.arch }}" = "x86_64" ]; then
             ctest --test-dir build/managed-integration --output-on-failure --no-tests=error \
               --repeat until-fail:20 -R '^test_managed_linux_compiler_migration$'
@@ -150,9 +150,9 @@ jobs:
           cmake --build "$build" --parallel 4 --target \
             llam_managed_verify llam_managed_pass llam_runtime llam_runtime_shared \
             llam_preempt_metadata_inspect test_managed_async_compiler test_execution_controls \
-            demo stress bench server server_lossless server_flood
+            test_connect_io test_managed_foreign_internal demo stress bench server server_lossless server_flood
           ctest --test-dir "$build" --output-on-failure --no-tests=error \
-            -R '^test_(managed_(native_verify|sdk|async_compiler(_migration)?)|local_executor_native|portable_child_progress)$'
+            -R '^test_(managed_(native_verify|sdk|foreign_internal|async_compiler(_migration)?)|connect_io|local_executor_native|portable_child_progress)$'
       - name: Exercise asynchronous capture with ASan and TSan
         run: |
           export LLAM_LLVM_BIN="$RUNNER_TEMP/llam-llvm/bin"
@@ -213,9 +213,10 @@ jobs:
             -DCMAKE_C_COMPILER=gcc -DLLAM_EXPERIMENTAL_ASYNC_PREEMPT=ON
           cmake --build build/windows-native --parallel 4 --target \
             test_windows_join_internal test_windows_iocp_io \
-            test_windows_handle_io test_windows_runtime_smoke test_windows_policy
+            test_windows_handle_io test_windows_runtime_smoke test_windows_policy \
+            test_managed_foreign_internal test_runtime_core
           ctest --test-dir build/windows-native --output-on-failure --no-tests=error \
-            -R '^test_windows_(join_internal|iocp_io|handle_io|runtime_smoke|policy)$'
+            -R '^test_(windows_(join_internal|iocp_io|handle_io|runtime_smoke|policy)|managed_foreign_internal|runtime_core)$'
       - name: Produce and admit a managed PE image on Windows
         shell: msys2 {0}
         run: |

@@ -248,6 +248,31 @@ jobs:
             --log "$OUT_DIR/runtime_stress.log" \
             -- ./build/stress/stress
 
+      - name: Verify worker offlining on hosts with at least six CPUs
+        run: |
+          if command -v nproc >/dev/null; then
+            cpus="$(nproc)"
+          else
+            cpus="$(getconf _NPROCESSORS_ONLN)"
+          fi
+          if [ "$cpus" -lt 6 ]; then
+            echo "Worker offlining at six or more CPUs requires a larger runner ($cpus CPUs available)."
+            exit 0
+          fi
+          awk '
+            /phase=dynamic active_shards=/ {
+              for (i = 1; i <= NF; ++i) {
+                split($i, field, "=")
+                count[field[1]] = field[2]
+              }
+              print
+              passed = count["active_shards"] + 0 >= 6 &&
+                       count["online_max"] + 0 >= 6 &&
+                       count["online_min"] + 0 < count["online_max"] + 0
+            }
+            END { exit !passed }
+          ' "$OUT_DIR/runtime_stress.log"
+
       - name: I/O benchmark stress smoke
         run: |
           set -o pipefail

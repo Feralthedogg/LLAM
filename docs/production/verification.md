@@ -117,6 +117,13 @@ the checksum manifest and install scripts after the five archive jobs pass.
 Linux x86-64 packages can also include the legacy metadata tools selected by
 `LLAM_PREEMPT_TOOLING`. The release fixture checks the tooling manifest.
 
+Managed SDK integration runs the blocking foreign-call cancellation cases on
+Linux, macOS, and Windows. It also runs the bounded regular-file cases through
+`test_connect_io` on POSIX and `test_windows_handle_io` on Windows. The POSIX
+stress workflow verifies a drop in the online-worker count on runners with at
+least six available CPUs. The stress log records the observed low and high
+counts.
+
 ## Preemption capability gate
 
 ```sh
