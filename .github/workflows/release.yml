@@ -50,7 +50,7 @@ jobs:
       - id: select
         name: Select release platforms
         env:
-          TARGET: ${{ inputs.target || 'all' }}
+          TARGET: ${{ startsWith(github.ref, 'refs/tags/') && 'all' || inputs.target || 'all' }}
         run: |
           platforms="$(jq -ce --arg target "$TARGET" \
             'map(select($target == "all" or .target == $target)) | select(length > 0)' <<'JSON'
