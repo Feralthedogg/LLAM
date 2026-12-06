@@ -31,7 +31,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 DEBUG_EQUIVALENCE_PATH = "src/internal/runtime_state.h"
 PROVIDED_MAGIC2_PATH = "src/internal/magic2.h"
 PROVIDED_MAGIC2_BRIDGE_PATH = "src/core/api/magic2_api.c"
-PROVIDED_MAGIC2_SHA256 = "b3f8388c6c45fe148ad31390e12e9930b5b448c320471be63bc1edc3a5ea3de5"
+PROVIDED_MAGIC2_SHA256 = "796679b237233dee2596d3d12b6ba3686e2fc509f2eedcbda3b5f9e9d2853338"
 
 
 def _provided_source_errors(relative_path: str, text: str) -> list[str] | None:
