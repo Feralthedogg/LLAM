@@ -24,6 +24,10 @@ In automatic mode, a task that polls beyond its time budget gives the scheduler
 a turn for runnable peers, returning foreign calls, and timers that have
 reached their deadline.
 
+A managed worker releases its processor after an empty scheduling round.
+Repeated empty rounds use a bounded polling delay of up to 400 µs. Pending
+timers, foreign returns, native restores, and shutdown use the short retry.
+
 ## Task results
 
 | API | Purpose |
