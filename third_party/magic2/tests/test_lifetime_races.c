@@ -1,5 +1,8 @@
 /* Copyright 2026 Feralthedogg. SPDX-License-Identifier: MIT. */
 /* Deterministic graph and CPU executor admission/destroy races. */
+#ifdef NDEBUG
+#undef NDEBUG
+#endif
 #define MAGIC2_TESTING
 #define MAGIC2_IMPLEMENTATION
 #include "../magic2.h"
