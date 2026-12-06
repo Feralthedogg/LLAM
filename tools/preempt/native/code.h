@@ -47,7 +47,7 @@ struct Instruction {
     Flow flow = Flow::Plain;
     bool qualified = false;
     bool nop = false;
-    bool requiresLse = false;
+    uint32_t requiredIsa = 0;
     bool qualifiedReturn = false;
     bool windowsNoreturnPadding = false;
     uint64_t target = 0;

@@ -34,7 +34,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(ROOT / "tools" / "preempt"))
-from managed_verify import (Call, Entry, VerificationError, abi_hash, decode, native_thunk,
+from managed_verify import (ISA_RCPC, Call, Entry, VerificationError, abi_hash, decode, native_thunk,
                             parse_records, read_image, seal_and_verify, verify)  # noqa: E402
 from managed_driver import check_toolchain, parse as parse_invocation  # noqa: E402
 
@@ -316,6 +316,23 @@ class ManagedCompilerTests(unittest.TestCase):
         self.assertIsNotNone(body, "volatile pattern producer lacks a managed body")
         self.assertIn("store volatile i32 ", body[1])
         self.assertNotIn("memset.pattern", body[1])
+
+    def test_aarch64_rcpc_load_records_its_cpu_requirement(self) -> None:
+        if self.image.architecture != 2:
+            self.skipTest("AArch64 RCpc")
+        source = self.work / "rcpc.c"
+        source.write_text("void llam_managed_native_enter(void) {}\n"
+                          "void llam_managed_native_leave(void) {}\n"
+                          "__attribute__((noinline)) unsigned long long load(const unsigned long long *p) {\n"
+                          "  return __atomic_load_n(p, __ATOMIC_ACQUIRE);\n"
+                          "}\n"
+                          "int main(void) { unsigned long long value = 7; return load(&value) != 7; }\n")
+        output = source.with_suffix("")
+        result = self.driver("-march=armv8.3-a+rcpc", str(source), "-o", str(output))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        entries = [entry for record in parse_records(read_image(output)) for entry in record.entries]
+        self.assertTrue(any(entry.required_isa & ISA_RCPC for entry in entries),
+                        "LDAPR did not produce a runtime ISA requirement")
 
     def test_fast_and_global_instruction_selectors_through_final_seal(self) -> None:
         source = self.work / "selectors.c"

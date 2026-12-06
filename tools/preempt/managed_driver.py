@@ -220,11 +220,9 @@ def target_profile_flags(inv: Invocation, triple: str) -> list[str]:
         # inputs to the same qualified shared-image link path.
         profile_flags.append("-fPIC")
     if triple.startswith(("aarch64", "arm64")):
-        # The admitted ARM profile includes LDAR/STLR and optional LSE, not the
-        # newer RCpc encodings selected by some host CPU defaults. Their stronger
-        # baseline equivalents retain C acquire/release semantics.
-        profile_flags.extend(("-Xclang", "-target-feature", "-Xclang", "-rcpc",
-                              "-Xclang", "-target-feature", "-Xclang", "-rcpc-immo"))
+        # Ordinary LDAPR loads have a CPU feature contract. The newer unscaled
+        # encodings still use baseline forms in the managed profile.
+        profile_flags.extend(("-Xclang", "-target-feature", "-Xclang", "-rcpc-immo"))
         # An LL/SC reservation cannot survive capture, and outlined atomics
         # introduce native helper calls. Emit LSE where an atomic needs it.
         profile_flags.extend(("-Xclang", "-target-feature", "-Xclang", "+lse"))

@@ -173,7 +173,7 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "(LDP|STP)(W|X|S|D|Q)(i|pre|post)|"
         "LDPSW(i|pre|post)|"
         "(LD1|ST1)i(8|16|32|64)(_POST)?|"
-        "(LDAR|STLR)(B|H|W|X)|(LDADD|LDCLR|LDEOR|LDSET|SWP|CAS)(A|L|AL)?[BHWX]|"
+        "(LDAR|LDAPR|STLR)(B|H|W|X)|(LDADD|LDCLR|LDEOR|LDSET|SWP|CAS)(A|L|AL)?[BHWX]|"
         "ADR|ADRP|B|Bcc|CB(NZ|Z)[WX]|TB(NZ|Z)[WX]|HINT|XPACI|XPACLRI|"
         "(FADD|FSUB|FMUL|FDIV|FMAX|FMIN|FMAXNM|FMINNM|FNMUL)[SD]rr|"
         "(FABS|FNEG|FSQRT)[SD]r|FMOV[SD](r|i|0)|FMOV[WX][SD]r|FMOV[SD][WX]r|"
@@ -357,6 +357,7 @@ public:
                 if (Arm && (Name.starts_with("LDADD") || Name.starts_with("LDCLR") ||
                     Name.starts_with("LDEOR") || Name.starts_with("LDSET") ||
                     Name.starts_with("SWP") || Name.starts_with("CAS"))) ISA |= LLAM_LLPM2_ISA_LSE;
+                if (Arm && Name.starts_with("LDAPR")) ISA |= LLAM_LLPM2_ISA_RCPC;
             }
         }
         if (Class != LLAM_LLPM2_LEGACY && !Failure.empty()) {

@@ -171,7 +171,7 @@ Decoder::Decoder(const Image &image) : arm(image.arch == LLAM_PREEMPT_METADATA_A
     MCTargetOptions options;
     registers.reset(target->createMCRegInfo(triple));
     assembly.reset(target->createMCAsmInfo(*registers, triple, options));
-    const StringRef features = arm ? "+lse,+pauth" : "";
+    const StringRef features = arm ? "+lse,+pauth,+rcpc" : "";
     subtarget.reset(target->createMCSubtargetInfo(triple, "", features));
     opcodes.reset(target->createMCInstrInfo());
     analysis.reset(target->createMCInstrAnalysis(opcodes.get()));
@@ -297,8 +297,11 @@ Instruction Decoder::describe(const MCInst &inst, StringRef encoding, uint64_t p
     info.flow = classify(*analysis, inst, trap || info.windowsNoreturnPadding);
     info.qualified = ordinary(mnemonic, inst, locked);
     info.nop = mnemonic == "nop" || mnemonic == "nopw" || mnemonic == "nopl" || mnemonic == "nopq";
-    info.requiresLse = arm && (mnemonic.starts_with("ldadd") || mnemonic.starts_with("ldclr") ||
-        mnemonic.starts_with("ldeor") || mnemonic.starts_with("ldset") || mnemonic.starts_with("swp") || mnemonic.starts_with("cas"));
+    if (arm && (mnemonic.starts_with("ldadd") || mnemonic.starts_with("ldclr") ||
+        mnemonic.starts_with("ldeor") || mnemonic.starts_with("ldset") ||
+        mnemonic.starts_with("swp") || mnemonic.starts_with("cas"))) info.requiredIsa = LLAM_LLPM2_ISA_LSE;
+    if (arm && (mnemonic == "ldapr" || mnemonic == "ldaprb" || mnemonic == "ldaprh"))
+        info.requiredIsa = LLAM_LLPM2_ISA_RCPC;
     info.qualifiedReturn = arm ? opcode == "RET" && (operands.empty() || operands == "x30" || operands == "lr") :
                                        opcode == "RET64" && operands.empty();
     info.definitions = definitions(inst);
@@ -422,7 +425,7 @@ const Instruction &at(const Instructions &code, uint64_t pc) {
 }
 
 void checkOrdinary(const Instruction &inst, const llam_llpm2_entry_t &entry, uint64_t pc) {
-    if (!inst.qualified || (inst.requiresLse && !(entry.required_isa & LLAM_LLPM2_ISA_LSE)))
+    if (!inst.qualified || (inst.requiredIsa & ~entry.required_isa) != 0)
         throw std::runtime_error(formatv("unqualified final opcode or continuation register at 0x{0:x-}", pc).str());
 }
 

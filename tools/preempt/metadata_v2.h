@@ -112,7 +112,8 @@ enum llam_llpm2_isa {
     LLAM_LLPM2_ISA_FP_SIMD = 2U,
     LLAM_LLPM2_ISA_AVX = 4U,
     LLAM_LLPM2_ISA_AVX512 = 8U,
-    LLAM_LLPM2_ISA_LSE = 16U
+    LLAM_LLPM2_ISA_LSE = 16U,
+    LLAM_LLPM2_ISA_RCPC = 32U
 };
 
 typedef struct llam_llpm2_header {

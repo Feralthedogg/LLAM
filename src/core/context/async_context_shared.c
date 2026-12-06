@@ -965,6 +965,32 @@ void llam_async_shared_run_abort(llam_runtime_t *runtime, int error) {
     }
 }
 
+#if LLAM_PLATFORM_DARWIN && LLAM_ARCH_AARCH64
+static bool llam_shared_darwin_cpu_feature(const char *name) {
+    int value = 0;
+    size_t size = sizeof(value);
+    return sysctlbyname(name, &value, &size, NULL, 0U) == 0 &&
+           size == sizeof(value) && value != 0;
+}
+#endif
+
+static uint64_t llam_shared_available_isa(void) {
+    uint64_t isa = LLAM_LLPM2_ISA_BASE | LLAM_LLPM2_ISA_FP_SIMD;
+#if LLAM_PLATFORM_DARWIN && LLAM_ARCH_AARCH64
+    if (llam_shared_darwin_cpu_feature("hw.optional.arm.FEAT_LSE"))
+        isa |= LLAM_LLPM2_ISA_LSE;
+    if (llam_shared_darwin_cpu_feature("hw.optional.arm.FEAT_LRCPC"))
+        isa |= LLAM_LLPM2_ISA_RCPC;
+#elif LLAM_PLATFORM_LINUX && LLAM_ARCH_AARCH64
+    unsigned long hwcap = getauxval(AT_HWCAP);
+    if ((hwcap & HWCAP_ATOMICS) != 0U) isa |= LLAM_LLPM2_ISA_LSE;
+#ifdef HWCAP_LRCPC
+    if ((hwcap & HWCAP_LRCPC) != 0U) isa |= LLAM_LLPM2_ISA_RCPC;
+#endif
+#endif
+    return isa;
+}
+
 static int llam_shared_driver_ready(llam_runtime_t *runtime, bool restarting) {
     llam_shared_control_t *control = llam_shared_worker_control(g_llam_tls_worker);
     int error;
@@ -985,15 +1011,7 @@ static int llam_shared_driver_ready(llam_runtime_t *runtime, bool restarting) {
         atomic_store_explicit(&control->probe_phase, 2U, memory_order_release);
         return 0;
     }
-    control->available_isa = LLAM_LLPM2_ISA_BASE | LLAM_LLPM2_ISA_FP_SIMD;
-#if LLAM_PLATFORM_DARWIN && LLAM_ARCH_AARCH64
-    int lse = 0;
-    size_t lse_size = sizeof(lse);
-    if (sysctlbyname("hw.optional.arm.FEAT_LSE", &lse, &lse_size, NULL, 0U) == 0 &&
-        lse_size == sizeof(lse) && lse != 0) control->available_isa |= LLAM_LLPM2_ISA_LSE;
-#elif LLAM_PLATFORM_LINUX && LLAM_ARCH_AARCH64
-    if ((getauxval(AT_HWCAP) & HWCAP_ATOMICS) != 0U) control->available_isa |= LLAM_LLPM2_ISA_LSE;
-#endif
+    control->available_isa = llam_shared_available_isa();
     if (!llam_shared_scheduler_compatible(control->scheduler)) { errno = ENOTSUP; return -1; }
     if (control->ops->bind_current(control->native_binding) != 0) return -1;
     error = pthread_sigmask(SIG_SETMASK, NULL, &control->scheduler_mask);

@@ -96,6 +96,9 @@ alignment, and volatile access. Fixed SIMD operations stay within the XMM
 registers on x86-64 and the NEON registers on AArch64. The object and image
 verifiers check the emitted instructions and registers regardless of the
 original intrinsic.
+On AArch64, acquire loads can use LDAPR when the LLVM target enables RCpc.
+The image records a CPU feature requirement, and each native worker must
+report that feature before the runtime admits the image.
 
 Compile task translation units with the installed driver and use the driver
 again for the final link. Compile host setup code in native mode. For a POSIX
