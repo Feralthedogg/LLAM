@@ -39,7 +39,7 @@ qualifies that language's own task code for asynchronous preemption.
 
 ## Current guarantees
 
-These are delivered foundations in 3.0.1, within their documented platform and
+These are delivered foundations in 3.1.0, within their documented platform and
 calling-context limits:
 
 | Foundation | Current contract |
@@ -64,7 +64,7 @@ native qualification, including Intel macOS and MSVC.
 
 ## Milestones
 
-Runtime stabilization continues across every stage. The 3.0.1 SDK provides
+Runtime stabilization continues across every stage. The 3.1.0 SDK provides
 owned typed outcomes and cancellation-safe scope drain in ABI 2.5, followed by
 borrowed group drain, short no-preemption regions and shared local executors in
 ABI 2.6.

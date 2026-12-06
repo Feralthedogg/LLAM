@@ -7,8 +7,8 @@ Configure the install scripts, CMake, and the Makefile.
 POSIX:
 
 ```sh
-curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.0.1/install.sh |
-  sh -s -- --version 3.0.1 --prefix "$HOME/.local"
+curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.1.0/install.sh |
+  sh -s -- --version 3.1.0 --prefix "$HOME/.local"
 ```
 
 | Option | Meaning |
@@ -21,22 +21,22 @@ curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.0.1/install
 | `--force` | Allow overwrite of existing installed files. |
 | `-h`, `--help` | Print usage. |
 
-These commands install the 3.0.1 SDK. See [Build from source](../../start/build.md)
+These commands install the 3.1.0 SDK. See [Build from source](../../start/build.md)
 to configure a local runtime or producer build.
 
 Choose a release or target explicitly when automatic host detection is not what
 you want:
 
 ```sh
-curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.0.1/install.sh |
-  sh -s -- --version 3.0.1 --target macos-aarch64 --prefix "$HOME/.local"
+curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.1.0/install.sh |
+  sh -s -- --version 3.1.0 --target macos-aarch64 --prefix "$HOME/.local"
 ```
 
 Windows PowerShell:
 
 ```powershell
-Invoke-WebRequest "https://github.com/Feralthedogg/LLAM/releases/download/v3.0.1/install.ps1" -OutFile install.ps1
-.\install.ps1 -Version 3.0.1 -Prefix "$env:LOCALAPPDATA\LLAM"
+Invoke-WebRequest "https://github.com/Feralthedogg/LLAM/releases/download/v3.1.0/install.ps1" -OutFile install.ps1
+.\install.ps1 -Version 3.1.0 -Prefix "$env:LOCALAPPDATA\LLAM"
 ```
 
 | Parameter | Meaning |

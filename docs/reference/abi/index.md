@@ -13,10 +13,10 @@ All other non-static implementation symbols are private even if a platform
 linker happens to export them. Language runtimes must bind only documented
 public symbols.
 
-LLAM 3.0.1 exposes ABI 2.7. The 3.0.0 archives expose ABI 2.4.
+LLAM 3.1.0 exposes ABI 2.7. The 3.0.0 archives expose ABI 2.4.
 
 ```text
-LLAM_VERSION         = 3.0.1
+LLAM_VERSION         = 3.1.0
 LLAM_ABI_VERSION_MAJOR = 2
 LLAM_ABI_VERSION_MINOR = 7
 LLAM_ABI_VERSION       = (major << 16) | minor

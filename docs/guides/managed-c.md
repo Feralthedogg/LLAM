@@ -98,7 +98,8 @@ verifiers check the emitted instructions and registers regardless of the
 original intrinsic.
 On AArch64, acquire loads can use LDAPR when the LLVM target enables RCpc.
 The image records a CPU feature requirement, and each native worker must
-report that feature before the runtime admits the image.
+report that feature before the runtime admits the image. Use the 3.1.0 producer,
+verifier, and runtime together for RCpc images.
 LLVM may inline aggregates, reduce recursion to loops, and turn constant
 switch results into data lookups before qualification. Native code generation
 keeps call return sites and uses direct branch targets, so the verifier can
@@ -189,6 +190,7 @@ runtime builds.
 Release CI installs each native archive and uses its managed driver and verifier
 to build and run a sealed task with a 64 KiB local array. The fixture selects
 `LLAM_STACK_CLASS_LARGE` so the frame has space for call and runtime overhead.
+It also checks the installed library's release version and ABI.
 
 ## Required compiler and SDK CI
 

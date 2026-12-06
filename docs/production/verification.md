@@ -106,7 +106,7 @@ Or:
 make package
 ```
 
-Tag pushes such as `v3.0.1` build and publish `.tar.xz` archives for Linux x86_64,
+Tag pushes such as `v3.1.0` build and publish `.tar.xz` archives for Linux x86_64,
 Linux aarch64, macOS x86_64, and macOS arm64, plus a native Windows x86_64 `.zip`,
 through `.github/workflows/release.yml`.
 

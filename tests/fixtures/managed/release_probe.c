@@ -18,15 +18,22 @@
 #if defined(LLAM_TEST_NATIVE_HOST)
 #include "llam/managed.h"
 #include <stdio.h>
+#include <string.h>
 
 void release_probe_task(void *argument);
 
-int main(void) {
+int main(int argc, char **argv) {
     llam_runtime_opts_t options;
     llam_runtime_t *runtime = NULL;
     llam_spawn_opts_t spawn = {0};
     unsigned value = 7U;
     int failed;
+
+    if (argc != 2 || strcmp(llam_version_string(), argv[1]) != 0 ||
+        llam_abi_version() != LLAM_ABI_VERSION) {
+        fputs("installed LLAM version or ABI does not match the SDK\n", stderr);
+        return 3;
+    }
 
     if (llam_runtime_opts_init(&options, sizeof(options)) != 0) return 1;
     options.deterministic = 1U;
