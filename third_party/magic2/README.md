@@ -165,6 +165,12 @@ Unix-like systems and Win32 threads and condition variables on Windows. An
 activation is admitted as one job or rejected with `MAGIC2_EBUSY`; a rejected
 job has invoked no tile callback and has not initialized user ports.
 
+Executor API calls pin the executor before reading its state. Destroy returns
+`MAGIC2_EBUSY` while an admitted call or a ticket still holds it. Admission
+after destroy removes the executor returns `MAGIC2_ESTATE`. Callers
+must synchronize access to their own executor pointer variable and stop using
+old pointer copies after successful destroy.
+
 `magic2_cpu_query_resources` reports online CPUs, effective affinity, processor
 groups, visible CPU quota, and NUMA node count when the operating system exposes
 them. `MAGIC2_CPU_EXECUTOR_AUTO_WORKERS` uses the most conservative visible
@@ -259,6 +265,14 @@ context until `magic2_graph_destroy`, so a context destroy request returns
 `MAGIC2_EBUSY` while the graph owns that node.  This makes it safe to compile a
 graph once and run it repeatedly without handing execution a dangling context;
 destroy the graph before releasing its node contexts.
+
+Graph requests pin the graph before reading its state, including query and
+execution admission. Destroy returns `MAGIC2_EBUSY` while a request or async
+execution holds it. Admission after destroy removes the graph returns
+`MAGIC2_ESTATE`. Callers must synchronize access to their own graph pointer
+variable and stop using old pointer copies after successful destroy. In a forked
+child, destroy still detaches an inherited graph without touching parent locks
+or allocator state.
 
 Compilation rejects an internal value read by the same node that produces it,
 including when the node spells the access as separate `READ` and `WRITE` ports.

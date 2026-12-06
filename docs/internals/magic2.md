@@ -57,10 +57,12 @@ does not retry a request.
 Keep the request, result, referenced descriptors, callback state, and buffers
 live until return. A magic2 asynchronous submission has its own handle and
 buffer lifetime after dispatch returns; this bridge does not drain the entire
-asynchronous operation. Context/graph mutation and destruction still obey
-magic2's serialization and ownership contracts. A request waiting indefinitely
-inside native code can delay cancellation and shutdown, just like another
-blocking-pool callback.
+asynchronous operation. A graph destroy concurrent with an admitted graph
+request returns `MAGIC2_EBUSY`, including while a query is waiting for the
+graph mutation lock. Callers still synchronize access to their own graph
+pointer variable and stop using stale copies after successful destroy. A request
+waiting indefinitely inside native code can delay cancellation and shutdown,
+just like another blocking-pool callback.
 
 ## Direct managed CPU plans
 

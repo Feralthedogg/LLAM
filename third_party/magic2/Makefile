@@ -19,6 +19,7 @@ GRAPH_TEST_SOURCES := \
 	tests/test_parallel_graph.c \
 	tests/test_random_graph.c \
 	tests/test_security_lifetimes.c \
+	tests/test_lifetime_races.c \
 	tests/test_parallel_fairness.c \
 	tests/test_ordinary_graph.c \
 	tests/test_graph_async_overlap.c \
