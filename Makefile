@@ -118,6 +118,7 @@ CLEAN_FILES = \
 	test_preempt_capabilities \
 	test_default_policy_internal \
 	test_magic2_internal \
+	test_magic2_lifetime_races \
 	test_async_preempt_linux_x86_64 \
 	test_async_preempt_multi_linux_x86_64 \
 	test_async_context_linux_arm64 \
@@ -1112,7 +1113,7 @@ WINDOWS_CMAKE_BUILD_DIR ?= build-windows-native
 WINDOWS_CMAKE_CONFIG ?= Release
 WINDOWS_CMAKE_ARGS ?=
 WINDOWS_CTEST_ARGS ?= --timeout 180
-WINDOWS_CTEST_REGEX ?= test_abi_contract|test_abi_compat|test_runtime_core|test_multi_runtime_core|test_runtime_api_edges|test_runtime_select_edges|test_runtime_group_local_edges|test_runtime_unmanaged_join|test_runtime_stress|test_runtime_fuzz|test_runtime_invariants|test_runtime_shutdown_internal|test_watchdog_liveness|test_worker_identity_internal|test_legacy_lease_internal|test_execution_lease_internal|test_processor_resource_internal|test_processor_queue_timer_internal|test_processor_allocator_io_internal|test_foreign_detach_internal|test_relief_worker_internal|test_preempt_capabilities|test_default_policy_internal|test_magic2_internal|test_preempt_metadata|test_preempt_metadata_registration|test_preempt_sdk_metadata|test_preempt_cmake_install|test_worker_identity_boundary|test_legacy_lease_boundary|check_legacy_lease_boundary|test_sync_primitives|test_windows_policy|test_windows_runtime_smoke|test_windows_iocp_io|test_windows_iocp_dump|test_windows_handle_io|test_security_capability|test_lcwe_model|test_bench_lcwe_model|llam_broker_self_test
+WINDOWS_CTEST_REGEX ?= test_abi_contract|test_abi_compat|test_runtime_core|test_multi_runtime_core|test_runtime_api_edges|test_runtime_select_edges|test_runtime_group_local_edges|test_runtime_unmanaged_join|test_runtime_stress|test_runtime_fuzz|test_runtime_invariants|test_runtime_shutdown_internal|test_watchdog_liveness|test_worker_identity_internal|test_legacy_lease_internal|test_execution_lease_internal|test_processor_resource_internal|test_processor_queue_timer_internal|test_processor_allocator_io_internal|test_foreign_detach_internal|test_relief_worker_internal|test_preempt_capabilities|test_default_policy_internal|test_magic2_internal|test_magic2_lifetime_races|test_preempt_metadata|test_preempt_metadata_registration|test_preempt_sdk_metadata|test_preempt_cmake_install|test_worker_identity_boundary|test_legacy_lease_boundary|check_legacy_lease_boundary|test_sync_primitives|test_windows_policy|test_windows_runtime_smoke|test_windows_iocp_io|test_windows_iocp_dump|test_windows_handle_io|test_security_capability|test_lcwe_model|test_bench_lcwe_model|llam_broker_self_test
 WINDOWS_CTEST_REGEX := $(WINDOWS_CTEST_REGEX)|test_borrowed_lifetime|test_execution_controls|test_preempt_region_unbalanced|test_scope_values|test_scope|test_scope_native_io|test_scope_cpp|example_scoped_results|test_api_usability|example_explicit_runtime|test_shared_load|test_runtime_regressions|test_sdk_install
 WINDOWS_CMAKE_TARGETS = \
 	example_explicit_runtime \
@@ -1345,7 +1346,7 @@ test: test-managed-bookkeeping
 test-managed-bookkeeping: test_managed_scheduler_internal
 	@./test_managed_scheduler_internal --async-bookkeeping; llam_test_status=$$?; \
 	if [ "$$llam_test_status" -eq 77 ]; then exit 0; else exit "$$llam_test_status"; fi
-test: test_runtime_regressions test_lcwe_model bench_lcwe_model test_abi_contract test_abi_compat test_connect_io test_runtime_core test_multi_runtime_core test_runtime_api_edges test_runtime_select_edges test_runtime_io_dump test_runtime_group_local_edges test_runtime_unmanaged_join test_runtime_stress test_runtime_fuzz test_runtime_invariants test_runtime_shutdown_internal test_worker_identity_internal test_legacy_lease_internal test_processor_resource_internal test_processor_queue_timer_internal test_processor_allocator_io_internal test_foreign_detach_internal test_relief_worker_internal test_preempt_capabilities test_default_policy_internal test_magic2_internal test_async_preempt_linux_x86_64 test_preempt_metadata test_preempt_metadata_v2 test_preempt_metadata_registration test_sync_primitives test_io_buffers test_windows_policy test_windows_runtime_smoke test_windows_iocp_io test_windows_iocp_dump test_windows_handle_io test_security_capability test_shared_load llam_broker server stress server_flood shared audit-shared-exports audit-production-test-hooks
+test: test_runtime_regressions test_lcwe_model bench_lcwe_model test_abi_contract test_abi_compat test_connect_io test_runtime_core test_multi_runtime_core test_runtime_api_edges test_runtime_select_edges test_runtime_io_dump test_runtime_group_local_edges test_runtime_unmanaged_join test_runtime_stress test_runtime_fuzz test_runtime_invariants test_runtime_shutdown_internal test_worker_identity_internal test_legacy_lease_internal test_processor_resource_internal test_processor_queue_timer_internal test_processor_allocator_io_internal test_foreign_detach_internal test_relief_worker_internal test_preempt_capabilities test_default_policy_internal test_magic2_internal test_magic2_lifetime_races test_async_preempt_linux_x86_64 test_preempt_metadata test_preempt_metadata_v2 test_preempt_metadata_registration test_sync_primitives test_io_buffers test_windows_policy test_windows_runtime_smoke test_windows_iocp_io test_windows_iocp_dump test_windows_handle_io test_security_capability test_shared_load llam_broker server stress server_flood shared audit-shared-exports audit-production-test-hooks
 	./test_execution_lease_internal
 	./test_native_domain_internal
 	./test_managed_catalog_internal
@@ -1414,6 +1415,7 @@ test: test_runtime_regressions test_lcwe_model bench_lcwe_model test_abi_contrac
 	./test_preempt_capabilities
 	./test_default_policy_internal
 	./test_magic2_internal
+	./test_magic2_lifetime_races
 	./test_async_preempt_linux_x86_64 || test $$? -eq 77
 	./test_async_preempt_linux_x86_64 --signal-namespace || test $$? -eq 77
 	./test_async_preempt_linux_x86_64 --signal-namespace-faults || test $$? -eq 77
@@ -2858,6 +2860,9 @@ test_default_policy_internal: $(RUNTIME_OBJS) $(TEST_DEFAULT_POLICY_INTERNAL_OBJ
 
 test_magic2_internal: $(RUNTIME_OBJS) $(TEST_MAGIC2_INTERNAL_OBJS)
 	$(CC) $(CFLAGS) -o $@ $(RUNTIME_OBJS) $(TEST_MAGIC2_INTERNAL_OBJS) $(LDLIBS)
+
+test_magic2_lifetime_races: third_party/magic2/tests/test_lifetime_races.c third_party/magic2/magic2.h $(BUILD_SIGNATURE)
+	$(CC) $(CPPFLAGS) $(CFLAGS) -Wno-unused-function -o $@ $< $(LDLIBS)
 
 bench_magic2_cpu: $(RUNTIME_OBJS) $(OBJDIR)/experiments/magic2/bench_magic2_cpu.o
 	$(CC) $(CFLAGS) -o $@ $(RUNTIME_OBJS) $(OBJDIR)/experiments/magic2/bench_magic2_cpu.o $(LDLIBS)

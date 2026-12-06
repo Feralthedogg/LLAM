@@ -1191,6 +1191,14 @@ target_include_directories(test_magic2_internal PRIVATE
 )
 target_link_libraries(test_magic2_internal PRIVATE llam_runtime)
 
+add_executable(test_magic2_lifetime_races
+    third_party/magic2/tests/test_lifetime_races.c
+)
+target_link_libraries(test_magic2_lifetime_races PRIVATE Threads::Threads)
+if(NOT MSVC)
+    target_compile_options(test_magic2_lifetime_races PRIVATE -Wno-unused-function)
+endif()
+
 add_executable(bench_magic2_cpu EXCLUDE_FROM_ALL
     experiments/magic2/bench_magic2_cpu.c
 )
@@ -1995,6 +2003,7 @@ foreach(LLAM_TEST_TARGET
         test_preempt_capabilities
         test_default_policy_internal
         test_magic2_internal
+        test_magic2_lifetime_races
         bench_handoff
         bench_select_prepare
         bench_watch_index
@@ -2126,6 +2135,8 @@ add_test(NAME test_preempt_capabilities COMMAND test_preempt_capabilities)
 add_test(NAME test_default_policy_internal COMMAND test_default_policy_internal)
 add_test(NAME test_magic2_internal COMMAND test_magic2_internal)
 set_tests_properties(test_magic2_internal PROPERTIES TIMEOUT 45)
+add_test(NAME test_magic2_lifetime_races COMMAND test_magic2_lifetime_races)
+set_tests_properties(test_magic2_lifetime_races PROPERTIES TIMEOUT 15)
 add_test(NAME test_async_preempt_linux_x86_64 COMMAND test_async_preempt_linux_x86_64)
 add_test(NAME test_async_preempt_xstate_policy COMMAND test_async_preempt_linux_x86_64 --frame-only)
 set_tests_properties(test_async_preempt_xstate_policy PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 10)

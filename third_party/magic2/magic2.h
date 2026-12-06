@@ -4196,6 +4196,20 @@ struct magic2_internal_lock32 {
                           sizeof(MAGIC2_INTERNAL_ATOMIC_U32)];
 };
 
+/* A pin is acquired by address while the registry is locked, before callers
+ * inspect object storage.  The entry lives in the object and is removed before
+ * the object can be freed. */
+struct magic2_internal_lifetime {
+    struct magic2_internal_lifetime *next;
+    const void *object;
+    uint64_t owner_process_id;
+    uint32_t kind;
+    uint32_t pins;
+};
+
+#define MAGIC2_INTERNAL_LIFETIME_GRAPH 1u
+#define MAGIC2_INTERNAL_LIFETIME_CPU_EXECUTOR 2u
+
 static MAGIC2_INTERNAL_ATOMIC_U64 magic2_internal_instance_counter;
 static int magic2_internal_instance_id_next(uint64_t *out_instance_id) {
     uint64_t current;
@@ -4861,6 +4875,7 @@ struct magic2_graph {
     uint64_t cookie;
     uint64_t instance_cookie;
     uint64_t owner_process_id;
+    struct magic2_internal_lifetime lifetime;
     struct magic2_internal_lock32 mutation_lock;
     MAGIC2_INTERNAL_ATOMIC_U32 mutating;
     MAGIC2_INTERNAL_ATOMIC_U32 active_executions;
@@ -5475,6 +5490,140 @@ static void magic2_internal_unlock32(struct magic2_internal_lock32 *lock) {
         (void)magic2_internal_wake_address32(lock->context, &lock->state, 1u);
     }
 }
+
+#define MAGIC2_INTERNAL_LIFETIME_BUCKETS 64u
+#define MAGIC2_INTERNAL_LIFETIME_INITIALIZING (UINT64_C(1) << 63u)
+static struct magic2_internal_lock32 magic2_internal_lifetime_lock;
+static struct magic2_internal_lifetime *
+    magic2_internal_lifetime_buckets[MAGIC2_INTERNAL_LIFETIME_BUCKETS];
+static MAGIC2_INTERNAL_ATOMIC_U64 magic2_internal_lifetime_process_id;
+
+/* A fork can copy the registry lock while another thread owns it.  The first
+ * child caller reinitializes only that lock; inherited entries remain available
+ * for the graph's documented child-side detach without touching parent locks. */
+static void magic2_internal_lifetime_prepare(void) {
+    const uint64_t process_id = magic2_internal_process_id();
+    const uint64_t initializing =
+        process_id | MAGIC2_INTERNAL_LIFETIME_INITIALIZING;
+    uint64_t observed = MAGIC2_INTERNAL_LOAD64(
+        &magic2_internal_lifetime_process_id);
+    for (;;) {
+        if (observed == process_id) return;
+        if (observed == initializing) {
+            magic2_internal_cpu_relax();
+        } else if (magic2_internal_cas64(
+                &magic2_internal_lifetime_process_id,
+                &observed, initializing)) {
+            magic2_internal_lock32_initialize(&magic2_internal_lifetime_lock);
+            MAGIC2_INTERNAL_STORE64(
+                &magic2_internal_lifetime_process_id, process_id);
+            return;
+        }
+        observed = MAGIC2_INTERNAL_LOAD64(
+            &magic2_internal_lifetime_process_id);
+    }
+}
+
+static size_t magic2_internal_lifetime_bucket(const void *object) {
+    return ((uintptr_t)object >> 6u) &
+        (MAGIC2_INTERNAL_LIFETIME_BUCKETS - 1u);
+}
+
+static void magic2_internal_lifetime_register(
+    struct magic2_internal_lifetime *entry,
+    const void *object, uint32_t kind) {
+    const size_t bucket = magic2_internal_lifetime_bucket(object);
+    entry->object = object;
+    entry->owner_process_id = magic2_internal_process_id();
+    entry->kind = kind;
+    entry->pins = 0u;
+    magic2_internal_lifetime_prepare();
+    magic2_internal_lock32(&magic2_internal_lifetime_lock);
+    entry->next = magic2_internal_lifetime_buckets[bucket];
+    magic2_internal_lifetime_buckets[bucket] = entry;
+    magic2_internal_unlock32(&magic2_internal_lifetime_lock);
+}
+
+static int magic2_internal_lifetime_acquire(
+    const void *object, uint32_t kind, int allow_foreign,
+    struct magic2_internal_lifetime **out_entry) {
+    struct magic2_internal_lifetime *entry;
+    const size_t bucket = magic2_internal_lifetime_bucket(object);
+    if (out_entry == NULL) return MAGIC2_EINVAL;
+    *out_entry = NULL;
+    if (object == NULL) return MAGIC2_ESTATE;
+    magic2_internal_lifetime_prepare();
+    magic2_internal_lock32(&magic2_internal_lifetime_lock);
+    for (entry = magic2_internal_lifetime_buckets[bucket]; entry != NULL;
+         entry = entry->next) {
+        if (entry->object != object || entry->kind != kind) continue;
+        if (!allow_foreign &&
+            entry->owner_process_id != magic2_internal_process_id()) {
+            magic2_internal_unlock32(&magic2_internal_lifetime_lock);
+            return MAGIC2_EFORK;
+        }
+        if (entry->pins == UINT32_MAX) {
+            magic2_internal_unlock32(&magic2_internal_lifetime_lock);
+            return MAGIC2_EBUSY;
+        }
+        ++entry->pins;
+        *out_entry = entry;
+        magic2_internal_unlock32(&magic2_internal_lifetime_lock);
+        return MAGIC2_OK;
+    }
+    magic2_internal_unlock32(&magic2_internal_lifetime_lock);
+    return MAGIC2_ESTATE;
+}
+
+static void magic2_internal_lifetime_release(
+    struct magic2_internal_lifetime *entry) {
+    magic2_internal_lifetime_prepare();
+    magic2_internal_lock32(&magic2_internal_lifetime_lock);
+    assert(entry != NULL && entry->pins != 0u);
+    --entry->pins;
+    magic2_internal_unlock32(&magic2_internal_lifetime_lock);
+}
+
+/* On success, consumes the caller's pin.  A foreign graph is detached rather
+ * than freed, so child-side detach may discard inherited pins from vanished
+ * parent threads. */
+static int magic2_internal_lifetime_close(
+    struct magic2_internal_lifetime *entry, int foreign_detach) {
+    struct magic2_internal_lifetime **cursor;
+    const size_t bucket = magic2_internal_lifetime_bucket(entry->object);
+    magic2_internal_lifetime_prepare();
+    magic2_internal_lock32(&magic2_internal_lifetime_lock);
+    for (cursor = &magic2_internal_lifetime_buckets[bucket];
+         *cursor != NULL && *cursor != entry; cursor = &(*cursor)->next) {}
+    if (*cursor != entry) {
+        magic2_internal_unlock32(&magic2_internal_lifetime_lock);
+        return MAGIC2_ESTATE;
+    }
+    if (!foreign_detach && entry->pins != 1u) {
+        magic2_internal_unlock32(&magic2_internal_lifetime_lock);
+        return MAGIC2_EBUSY;
+    }
+    assert(entry->pins != 0u);
+    *cursor = entry->next;
+    entry->next = NULL;
+    --entry->pins;
+    magic2_internal_unlock32(&magic2_internal_lifetime_lock);
+    return MAGIC2_OK;
+}
+
+#ifdef MAGIC2_TESTING
+#define MAGIC2_INTERNAL_LIFETIME_TEST_GRAPH 1u
+#define MAGIC2_INTERNAL_LIFETIME_TEST_CPU_SUBMIT 2u
+static void (*magic2_internal_lifetime_test_hook)(uint32_t, void *);
+static void *magic2_internal_lifetime_test_user;
+static void magic2_internal_lifetime_test_pause(uint32_t stage) {
+    if (magic2_internal_lifetime_test_hook != NULL)
+        magic2_internal_lifetime_test_hook(
+            stage, magic2_internal_lifetime_test_user);
+}
+#else
+#define magic2_internal_lifetime_test_pause(stage_) ((void)0)
+#endif
 
 #ifdef MAGIC2_TESTING
 static inline void magic2_internal_test_lock_counters_reset(void) {
@@ -13743,6 +13892,8 @@ static int magic2_graph_create(
             (size_t)index * config->maximum_values;
         slot->buffer_handle = magic2_async_handle_initializer();
     }
+    magic2_internal_lifetime_register(
+        &graph->lifetime, graph, MAGIC2_INTERNAL_LIFETIME_GRAPH);
     *out_graph = graph;
     return MAGIC2_OK;
 }
@@ -15345,15 +15496,27 @@ static int magic2_graph_query(
 static int magic2_graph_destroy(
     magic2_graph **graph_pointer, uint32_t policy) {
     magic2_graph *graph;
+    struct magic2_internal_lifetime *lifetime;
+    int result;
     if (graph_pointer == NULL) return MAGIC2_EINVAL;
     graph = *graph_pointer;
     if (graph == NULL) return MAGIC2_OK;
     if (policy != MAGIC2_DESTROY_TRY && policy != MAGIC2_DESTROY_DRAIN)
         return MAGIC2_EINVAL;
-    if (graph->cookie != MAGIC2_INTERNAL_GRAPH_COOKIE) return MAGIC2_ESTATE;
+    result = magic2_internal_lifetime_acquire(
+        graph, MAGIC2_INTERNAL_LIFETIME_GRAPH, 1, &lifetime);
+    if (result != MAGIC2_OK) return result;
+    if (graph->cookie != MAGIC2_INTERNAL_GRAPH_COOKIE) {
+        magic2_internal_lifetime_release(lifetime);
+        return MAGIC2_ESTATE;
+    }
     if (graph->owner_process_id != magic2_internal_process_id()) {
         /* The child must not touch inherited locks or allocator state. */
-        graph->cookie = 0u;
+        result = magic2_internal_lifetime_close(lifetime, 1);
+        if (result != MAGIC2_OK) {
+            magic2_internal_lifetime_release(lifetime);
+            return result;
+        }
         *graph_pointer = NULL;
         return MAGIC2_OK;
     }
@@ -15369,7 +15532,15 @@ static int magic2_graph_destroy(
         MAGIC2_INTERNAL_LOAD32(&graph->async_occupancy) != 0u) {
         MAGIC2_INTERNAL_STORE32(&graph->mutating, 0u);
         magic2_internal_unlock32(&graph->mutation_lock);
+        magic2_internal_lifetime_release(lifetime);
         return MAGIC2_EBUSY;
+    }
+    result = magic2_internal_lifetime_close(lifetime, 0);
+    if (result != MAGIC2_OK) {
+        MAGIC2_INTERNAL_STORE32(&graph->mutating, 0u);
+        magic2_internal_unlock32(&graph->mutation_lock);
+        magic2_internal_lifetime_release(lifetime);
+        return result;
     }
     graph->cookie = 0u;
     *graph_pointer = NULL;
@@ -22954,6 +23125,7 @@ struct magic2_internal_cpu_worker {
 
 struct magic2_cpu_executor {
     uint64_t cookie;
+    struct magic2_internal_lifetime lifetime;
     uint32_t max_workers;
     uint32_t flags;
     uint64_t common_features;
@@ -23907,36 +24079,61 @@ MAGIC2_API int magic2_cpu_executor_create(
         free(executor);
         return pin_result;
     }
+    magic2_internal_lifetime_register(
+        &executor->lifetime, executor,
+        MAGIC2_INTERNAL_LIFETIME_CPU_EXECUTOR);
     *out_executor = executor;
     return MAGIC2_OK;
 }
 
 MAGIC2_API int magic2_cpu_executor_get_info(
     const magic2_cpu_executor *executor, magic2_cpu_executor_info *info) {
-    if (executor == NULL ||
-        executor->cookie != MAGIC2_INTERNAL_CPU_EXECUTOR_COOKIE)
-        return MAGIC2_ESTATE;
-    if (info == NULL || info->tag != MAGIC2_TAG_CPU_EXECUTOR ||
-        info->struct_size < sizeof(*info)) return MAGIC2_EABI;
-    info->max_workers = executor->max_workers;
-    info->flags = executor->flags;
-    info->common_features = executor->common_features;
-    info->domain_id = executor->domain_id;
-    info->domain_epoch = executor->domain_epoch;
-    return MAGIC2_OK;
+    struct magic2_internal_lifetime *lifetime;
+    int result = magic2_internal_lifetime_acquire(
+        executor, MAGIC2_INTERNAL_LIFETIME_CPU_EXECUTOR, 0, &lifetime);
+    if (result != MAGIC2_OK) return result;
+    if (executor->cookie != MAGIC2_INTERNAL_CPU_EXECUTOR_COOKIE) {
+        result = MAGIC2_ESTATE;
+    } else if (info == NULL || info->tag != MAGIC2_TAG_CPU_EXECUTOR ||
+               info->struct_size < sizeof(*info)) {
+        result = MAGIC2_EABI;
+    } else {
+        info->max_workers = executor->max_workers;
+        info->flags = executor->flags;
+        info->common_features = executor->common_features;
+        info->domain_id = executor->domain_id;
+        info->domain_epoch = executor->domain_epoch;
+        result = MAGIC2_OK;
+    }
+    magic2_internal_lifetime_release(lifetime);
+    return result;
 }
 
 MAGIC2_API int magic2_cpu_executor_destroy(magic2_cpu_executor **pointer) {
     magic2_cpu_executor *executor;
+    struct magic2_internal_lifetime *lifetime;
     uint32_t index;
+    int result;
     if (pointer == NULL || *pointer == NULL) return MAGIC2_EINVAL;
     executor = *pointer;
-    if (executor->cookie != MAGIC2_INTERNAL_CPU_EXECUTOR_COOKIE)
+    result = magic2_internal_lifetime_acquire(
+        executor, MAGIC2_INTERNAL_LIFETIME_CPU_EXECUTOR, 0, &lifetime);
+    if (result != MAGIC2_OK) return result;
+    if (executor->cookie != MAGIC2_INTERNAL_CPU_EXECUTOR_COOKIE) {
+        magic2_internal_lifetime_release(lifetime);
         return MAGIC2_ESTATE;
+    }
     magic2_internal_cpu_lock(executor);
     if (executor->running != 0u || executor->live_tickets != 0u) {
         magic2_internal_cpu_unlock(executor);
+        magic2_internal_lifetime_release(lifetime);
         return MAGIC2_EBUSY;
+    }
+    result = magic2_internal_lifetime_close(lifetime, 0);
+    if (result != MAGIC2_OK) {
+        magic2_internal_cpu_unlock(executor);
+        magic2_internal_lifetime_release(lifetime);
+        return result;
     }
     executor->shutdown = 1u;
     magic2_internal_cpu_wake_workers(executor);
@@ -24252,7 +24449,7 @@ static int magic2_internal_cpu_status_preflight(
     return MAGIC2_OK;
 }
 
-static int magic2_internal_cpu_execute_bound(
+static int magic2_internal_cpu_execute_bound_pinned(
     magic2_cpu_plan *plan, magic2_cpu_executor *executor,
     void **ports, unsigned char *scratch, const void *workspace,
     magic2_cpu_run_status *status) {
@@ -24381,6 +24578,24 @@ static int magic2_internal_cpu_execute_bound(
         status->runtime_status = result;
         status->implementation_status = implementation_status;
     }
+    return result;
+}
+
+static int magic2_internal_cpu_execute_bound(
+    magic2_cpu_plan *plan, magic2_cpu_executor *executor,
+    void **ports, unsigned char *scratch, const void *workspace,
+    magic2_cpu_run_status *status) {
+    struct magic2_internal_lifetime *lifetime;
+    int result;
+    if (plan->schedule == MAGIC2_CPU_SCHEDULE_CALLER)
+        return magic2_internal_cpu_execute_bound_pinned(
+            plan, executor, ports, scratch, workspace, status);
+    result = magic2_internal_lifetime_acquire(
+        executor, MAGIC2_INTERNAL_LIFETIME_CPU_EXECUTOR, 0, &lifetime);
+    if (result != MAGIC2_OK) return result;
+    result = magic2_internal_cpu_execute_bound_pinned(
+        plan, executor, ports, scratch, workspace, status);
+    magic2_internal_lifetime_release(lifetime);
     return result;
 }
 
@@ -24519,7 +24734,7 @@ MAGIC2_API int magic2_cpu_plan_run(
 
 static int magic2_internal_cpu_clock(uint64_t *nanoseconds);
 
-MAGIC2_API int magic2_cpu_plan_submit(
+static int magic2_internal_cpu_plan_submit_pinned(
     magic2_cpu_plan *plan, magic2_cpu_executor *executor,
     const magic2_region *regions, size_t region_count,
     void *workspace, size_t workspace_bytes,
@@ -24649,6 +24864,26 @@ MAGIC2_API int magic2_cpu_plan_submit(
     magic2_internal_cpu_unlock(executor);
     *out_ticket = ticket;
     return MAGIC2_OK;
+}
+
+MAGIC2_API int magic2_cpu_plan_submit(
+    magic2_cpu_plan *plan, magic2_cpu_executor *executor,
+    const magic2_region *regions, size_t region_count,
+    void *workspace, size_t workspace_bytes,
+    magic2_cpu_ticket **out_ticket) {
+    struct magic2_internal_lifetime *lifetime;
+    int result;
+    if (out_ticket == NULL) return MAGIC2_EINVAL;
+    result = magic2_internal_lifetime_acquire(
+        executor, MAGIC2_INTERNAL_LIFETIME_CPU_EXECUTOR, 0, &lifetime);
+    if (result != MAGIC2_OK) return result;
+    magic2_internal_lifetime_test_pause(
+        MAGIC2_INTERNAL_LIFETIME_TEST_CPU_SUBMIT);
+    result = magic2_internal_cpu_plan_submit_pinned(
+        plan, executor, regions, region_count, workspace,
+        workspace_bytes, out_ticket);
+    magic2_internal_lifetime_release(lifetime);
+    return result;
 }
 
 static int magic2_internal_cpu_ticket_status_preflight(
@@ -25593,7 +25828,7 @@ static int magic2_internal_cpu_family_status_preflight(
     return MAGIC2_OK;
 }
 
-MAGIC2_API int magic2_cpu_family_run(
+static int magic2_internal_cpu_family_run_pinned(
     magic2_cpu_family *family, magic2_cpu_executor *executor,
     const magic2_cpu_context *context,
     const magic2_region *regions, size_t region_count,
@@ -25687,6 +25922,28 @@ magic2_cpu_family_run_finish:
     assert(family->active_runs != 0u);
     --family->active_runs;
     magic2_internal_unlock32(&family->lock);
+    return result;
+}
+
+MAGIC2_API int magic2_cpu_family_run(
+    magic2_cpu_family *family, magic2_cpu_executor *executor,
+    const magic2_cpu_context *context,
+    const magic2_region *regions, size_t region_count,
+    void *workspace, size_t workspace_bytes,
+    magic2_cpu_family_status *status) {
+    struct magic2_internal_lifetime *lifetime;
+    int result;
+    if (executor == NULL)
+        return magic2_internal_cpu_family_run_pinned(
+            family, executor, context, regions, region_count,
+            workspace, workspace_bytes, status);
+    result = magic2_internal_lifetime_acquire(
+        executor, MAGIC2_INTERNAL_LIFETIME_CPU_EXECUTOR, 0, &lifetime);
+    if (result != MAGIC2_OK) return result;
+    result = magic2_internal_cpu_family_run_pinned(
+        family, executor, context, regions, region_count,
+        workspace, workspace_bytes, status);
+    magic2_internal_lifetime_release(lifetime);
     return result;
 }
 
@@ -26022,7 +26279,7 @@ static int magic2_internal_parallel_graph_status_preflight(
     return MAGIC2_OK;
 }
 
-MAGIC2_API int magic2_sealed_graph_run_parallel_bound(
+static int magic2_internal_sealed_graph_run_parallel_bound_pinned(
     magic2_sealed_graph_frame *frame, magic2_cpu_executor *executor,
     uint32_t worker_limit, magic2_sealed_graph_parallel_status *status) {
     struct magic2_internal_parallel_graph_run run;
@@ -26211,6 +26468,26 @@ magic2_parallel_graph_admitted_fail:
     magic2_internal_cpu_unlock(executor);
     magic2_internal_sealed_graph_store32(
         &frame->state, MAGIC2_INTERNAL_SEALED_GRAPH_FRAME_BOUND);
+    return result;
+}
+
+MAGIC2_API int magic2_sealed_graph_run_parallel_bound(
+    magic2_sealed_graph_frame *frame, magic2_cpu_executor *executor,
+    uint32_t worker_limit, magic2_sealed_graph_parallel_status *status) {
+    struct magic2_internal_lifetime *lifetime;
+    int result;
+    if (frame == NULL || !magic2_internal_pointer_is_aligned(
+            frame, MAGIC2_INTERNAL_ALIGNOF(magic2_sealed_graph_frame)) ||
+        frame->tag != MAGIC2_TAG_SEALED ||
+        frame->struct_size < sizeof(*frame) ||
+        frame->cookie != MAGIC2_INTERNAL_SEALED_GRAPH_FRAME_COOKIE ||
+        frame->reserved != 0u) return MAGIC2_EABI;
+    result = magic2_internal_lifetime_acquire(
+        executor, MAGIC2_INTERNAL_LIFETIME_CPU_EXECUTOR, 0, &lifetime);
+    if (result != MAGIC2_OK) return result;
+    result = magic2_internal_sealed_graph_run_parallel_bound_pinned(
+        frame, executor, worker_limit, status);
+    magic2_internal_lifetime_release(lifetime);
     return result;
 }
 
@@ -26793,10 +27070,9 @@ magic2_dispatch_batch_finish:
     return first_error;
 }
 
-static int magic2_internal_dispatch_request(
+static int magic2_internal_dispatch_request_validated(
     magic2_dispatch_request *request, uint32_t depth) {
-    int result = magic2_internal_validate_request(request, depth);
-    if (result != MAGIC2_OK) return result;
+    int result;
     if (request->operation == MAGIC2_OP_BATCH) {
         /* Batch performs its complete isolation preflight before touching the
          * enclosing implementation field or any caller result storage. */
@@ -27124,6 +27400,53 @@ static int magic2_internal_dispatch_request(
     }
 }
 
+static magic2_graph *magic2_internal_dispatch_graph(
+    const magic2_dispatch_request *request) {
+    switch (request->operation) {
+        case MAGIC2_OP_GRAPH_ADD_REGION:
+            return request->args.graph_graph_add_value.graph;
+        case MAGIC2_OP_GRAPH_ADD_NODE:
+            return request->args.graph_graph_add_node.graph;
+        case MAGIC2_OP_GRAPH_COMPILE:
+            return request->args.graph_graph_compile.graph;
+        case MAGIC2_OP_GRAPH_RUN:
+            return request->args.graph_graph_run.graph;
+        case MAGIC2_OP_GRAPH_QUERY:
+            return request->args.graph_graph_query.graph;
+        case MAGIC2_OP_GRAPH_ASYNC_SUBMIT:
+            return request->args.graph_graph_async_submit.graph;
+        case MAGIC2_OP_GRAPH_ASYNC_POLL:
+            return request->args.graph_graph_async_poll.graph;
+        case MAGIC2_OP_GRAPH_ASYNC_WAIT:
+            return request->args.graph_graph_async_wait.graph;
+        case MAGIC2_OP_GRAPH_ASYNC_CANCEL:
+            return request->args.graph_graph_async_cancel.graph;
+        case MAGIC2_OP_GRAPH_ASYNC_RELEASE:
+            return request->args.graph_graph_async_release.graph;
+        default:
+            return NULL;
+    }
+}
+
+static int magic2_internal_dispatch_request(
+    magic2_dispatch_request *request, uint32_t depth) {
+    struct magic2_internal_lifetime *lifetime;
+    magic2_graph *graph;
+    int result = magic2_internal_validate_request(request, depth);
+    if (result != MAGIC2_OK) return result;
+    graph = magic2_internal_dispatch_graph(request);
+    if (graph == NULL)
+        return magic2_internal_dispatch_request_validated(request, depth);
+    result = magic2_internal_lifetime_acquire(
+        graph, MAGIC2_INTERNAL_LIFETIME_GRAPH, 0, &lifetime);
+    if (result != MAGIC2_OK) return result;
+    magic2_internal_lifetime_test_pause(
+        MAGIC2_INTERNAL_LIFETIME_TEST_GRAPH);
+    result = magic2_internal_dispatch_request_validated(request, depth);
+    magic2_internal_lifetime_release(lifetime);
+    return result;
+}
+
 static int magic2_internal_dispatch_any(
     void *opaque_request, uint32_t depth) {
     uint32_t tag = 0u;
@@ -27141,6 +27464,13 @@ MAGIC2_API int magic2(void *opaque_request) {
 }
 
 #undef MAGIC2_INTERNAL_DISPATCH_MEMBER_END
+#undef MAGIC2_INTERNAL_LIFETIME_GRAPH
+#undef MAGIC2_INTERNAL_LIFETIME_CPU_EXECUTOR
+#undef MAGIC2_INTERNAL_LIFETIME_BUCKETS
+#undef MAGIC2_INTERNAL_LIFETIME_INITIALIZING
+#if !defined(MAGIC2_TESTING)
+#undef magic2_internal_lifetime_test_pause
+#endif
 #undef MAGIC2_INTERNAL_HAS_DARWIN_OS_WAIT
 #undef MAGIC2_INTERNAL_ADMIN_NONE
 #undef MAGIC2_INTERNAL_ADMIN_RUNTIME_MODE

@@ -295,11 +295,11 @@ jobs:
         if: runner.os == 'Windows'
         shell: pwsh
         run: |
-          cmake --build build/release-windows --config Release --target bench llam_broker test_abi_compat test_multi_runtime_core test_runtime_stress test_runtime_fuzz test_runtime_invariants test_runtime_shutdown_internal test_windows_runtime_smoke test_windows_policy test_windows_iocp_io test_windows_handle_io test_security_capability llam_runtime llam_runtime_shared
+          cmake --build build/release-windows --config Release --target bench llam_broker test_abi_compat test_multi_runtime_core test_runtime_stress test_runtime_fuzz test_runtime_invariants test_runtime_shutdown_internal test_windows_runtime_smoke test_windows_policy test_windows_iocp_io test_windows_handle_io test_security_capability test_magic2_lifetime_races llam_runtime llam_runtime_shared
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
-          ctest --test-dir build/release-windows --output-on-failure --timeout 180 -C Release -R "test_abi_compat|test_multi_runtime_core|test_runtime_stress|test_runtime_fuzz|test_runtime_invariants|test_runtime_shutdown_internal|test_windows_policy|test_windows_runtime_smoke|test_windows_iocp_io|test_windows_handle_io|test_security_capability|llam_broker_self_test"
+          ctest --test-dir build/release-windows --output-on-failure --timeout 180 -C Release -R "test_abi_compat|test_multi_runtime_core|test_runtime_stress|test_runtime_fuzz|test_runtime_invariants|test_runtime_shutdown_internal|test_windows_policy|test_windows_runtime_smoke|test_windows_iocp_io|test_windows_handle_io|test_security_capability|test_magic2_lifetime_races|llam_broker_self_test"
           if ($LASTEXITCODE -ne 0) {
             exit $LASTEXITCODE
           }
