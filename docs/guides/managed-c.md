@@ -186,6 +186,10 @@ verifier built against MSYS2 UCRT64 LLVM 23.1. Put that matching toolchain on
 admission through the ordinary constructor in both Visual Studio and MinGW
 runtime builds.
 
+Release CI installs each native archive and uses its managed driver and verifier
+to build and run a sealed task with a 64 KiB local array. The fixture selects
+`LLAM_STACK_CLASS_LARGE` so the frame has space for call and runtime overhead.
+
 ## Required compiler and SDK CI
 
 The ordinary Linux push/PR workflow includes `linux-managed-compiler-sdk` as a
