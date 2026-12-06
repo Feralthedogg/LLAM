@@ -20,6 +20,18 @@ permissions:
 
 on:
   workflow_dispatch:
+    inputs:
+      target:
+        description: Archive to qualify
+        type: choice
+        default: all
+        options:
+          - all
+          - linux-x86_64
+          - linux-aarch64
+          - macos-x86_64
+          - macos-aarch64
+          - windows-x86_64
   push:
     tags:
       - 'v[0-9]+.[0-9]+.[0-9]+*'
@@ -29,34 +41,44 @@ env:
   LLAM_CI_VERSION: "3.0.1"
 
 jobs:
+  select-platforms:
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      platforms: ${{ steps.select.outputs.platforms }}
+    steps:
+      - id: select
+        name: Select release platforms
+        env:
+          TARGET: ${{ inputs.target || 'all' }}
+        run: |
+          platforms="$(jq -ce --arg target "$TARGET" \
+            'map(select($target == "all" or .target == $target)) | select(length > 0)' <<'JSON'
+          [
+            {"target":"linux-x86_64","runner":"ubuntu-24.04","cc":"gcc",
+             "llvm_archive":"LLVM-23.1.2-Linux-X64.tar.zst",
+             "llvm_sha256":"6382de1c1a210ce5a5cc49d18bc8444d137742e7cbf9b19f4ae602bb1ab52534"},
+            {"target":"linux-aarch64","runner":"ubuntu-24.04-arm","cc":"gcc",
+             "llvm_archive":"LLVM-23.1.2-Linux-ARM64.tar.zst",
+             "llvm_sha256":"143308c82f8e21707be7fdc135d5e0ddd9a46a377ca9f38befc716fd842cb59b"},
+            {"target":"macos-x86_64","runner":"macos-15-intel","cc":"clang"},
+            {"target":"macos-aarch64","runner":"macos-26","cc":"clang",
+             "llvm_archive":"LLVM-23.1.2-macOS-ARM64.tar.xz",
+             "llvm_sha256":"d7c26fc6177e42842e2d1ffaad31aec057c56a924392b1a23d830abe2c5d53b1"},
+            {"target":"windows-x86_64","runner":"windows-2022","cc":"msvc"}
+          ]
+          JSON
+          )"
+          printf 'platforms=%s\n' "$platforms" >> "$GITHUB_OUTPUT"
+
   build-artifacts:
     name: build-artifacts (${{ matrix.target }})
+    needs: select-platforms
     runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - target: linux-x86_64
-            runner: ubuntu-24.04
-            cc: gcc
-            llvm_archive: LLVM-23.1.2-Linux-X64.tar.zst
-            llvm_sha256: 6382de1c1a210ce5a5cc49d18bc8444d137742e7cbf9b19f4ae602bb1ab52534
-          - target: linux-aarch64
-            runner: ubuntu-24.04-arm
-            cc: gcc
-            llvm_archive: LLVM-23.1.2-Linux-ARM64.tar.zst
-            llvm_sha256: 143308c82f8e21707be7fdc135d5e0ddd9a46a377ca9f38befc716fd842cb59b
-          - target: macos-x86_64
-            runner: macos-15-intel
-            cc: clang
-          - target: macos-aarch64
-            runner: macos-26
-            cc: clang
-            llvm_archive: LLVM-23.1.2-macOS-ARM64.tar.xz
-            llvm_sha256: d7c26fc6177e42842e2d1ffaad31aec057c56a924392b1a23d830abe2c5d53b1
-          - target: windows-x86_64
-            runner: windows-2022
-            cc: msvc
+        include: ${{ fromJSON(needs.select-platforms.outputs.platforms) }}
 
     steps:
       - uses: actions/checkout@v6
@@ -183,22 +205,17 @@ jobs:
                 tar --extract --file - --strip-components=1 --directory "$llvm_prefix"
             fi
           fi
-          linker_options=()
-          verifier_options=()
+          set --
           if [ "$RUNNER_OS" = "macOS" ]; then
-            linker_options=("-DCMAKE_EXE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld"
-                            "-DCMAKE_MODULE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld")
-          fi
-          if [ "${{ matrix.target }}" = "macos-x86_64" ]; then
-            verifier_options=(-DLLAM_MANAGED_VERIFY_STATIC_LLVM=ON)
+            set -- "-DCMAKE_EXE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld" \
+                   "-DCMAKE_MODULE_LINKER_FLAGS=--ld-path=$llvm_prefix/bin/ld64.lld"
           fi
           build="$PWD/build/release-managed"
           cmake -S . -B "$build" -DCMAKE_BUILD_TYPE=Release \
             -DCMAKE_C_COMPILER="$llvm_prefix/bin/clang" \
             -DCMAKE_CXX_COMPILER="$llvm_prefix/bin/clang++" \
             -DLLVM_DIR="$llvm_prefix/lib/cmake/llvm" \
-            "${linker_options[@]}" \
-            "${verifier_options[@]}" \
+            "$@" -DLLAM_MANAGED_VERIFY_STATIC_LLVM=${{ matrix.target == 'macos-x86_64' && 'ON' || 'OFF' }} \
             -DLLAM_MANAGED_TOOLING=required -DLLAM_PREEMPT_TOOLING=off
           cmake --build "$build" --target llam_managed_pass llam_managed_verify --parallel 2
           ctest --test-dir "$build" --output-on-failure --no-tests=error -R '^test_managed_(compiler|native_verify)$'
@@ -209,6 +226,10 @@ jobs:
       - name: Package POSIX release archive
         if: runner.os != 'Windows'
         run: |
+          set -euo pipefail
+          : "${LLAM_MANAGED_PLUGIN_PATH:?managed producer missing}"
+          : "${LLAM_MANAGED_VERIFY_PATH:?native verifier missing}"
+          : "${LLAM_LLVM_BIN:?matching LLVM toolchain missing}"
           version="$LLAM_CI_VERSION"
           if [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ]; then
             version="${GITHUB_REF_NAME#v}"
@@ -257,12 +278,12 @@ jobs:
             test "$(lipo -archs "$sdk/lib/llam/llam_managed_pass.so")" = x86_64
             test "$(lipo -archs "$sdk/bin/llam-managed-verify")" = x86_64
           fi
-          host_flags=()
+          set --
           if [ "$RUNNER_OS" = "macOS" ]; then
-            host_flags=(-isysroot "$(xcrun --show-sdk-path)")
+            set -- -isysroot "$(xcrun --show-sdk-path)"
           fi
           probe=tests/fixtures/managed/release_probe.c
-          "$LLAM_LLVM_BIN/clang" "${host_flags[@]}" -I"$sdk/include" -DLLAM_TEST_NATIVE_HOST \
+          "$LLAM_LLVM_BIN/clang" "$@" -I"$sdk/include" -DLLAM_TEST_NATIVE_HOST \
             -O2 -c "$probe" -o "$tmp/host.o"
           "$sdk/bin/llam-managed-clang" "$probe" "$tmp/host.o" -L"$sdk/lib" -lllam_runtime \
             -Wl,-rpath,"$sdk/lib" -o "$tmp/probe"

@@ -114,6 +114,8 @@ Release SDKs include public headers, static and shared runtime libraries,
 consumer metadata, examples, and the managed producer and verifier. Each target
 builds and tests its SDK with the matching LLVM toolchain. The workflow publishes
 the checksum manifest and install scripts after the five archive jobs pass.
+Manual release workflow runs on a development branch can qualify one archive
+with the `target` input.
 Linux x86-64 packages can also include the legacy metadata tools selected by
 `LLAM_PREEMPT_TOOLING`. The release fixture checks the tooling manifest.
 
