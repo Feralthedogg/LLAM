@@ -38,9 +38,9 @@ LLAM_OPCODE_PROFILE(X86_SAFE,
     R"llam(chg(8b|16b)|cmov[a-z]+|set[a-z]+|push[wq]?|pop[wq]?|j[a-z]+|(bsf|bsr|bt|tzcnt)[wlq]?|bswap[lq]?|)llam"
     R"llam(cdq|cqo|cwd|cbw|cwde|cdqe|cwtl|cltq|cqto|cltd|nop[wql]?|)llam"
     R"llam((mov|add|sub|mul|div|sqrt|min|max|xor|and|or|shuf|unpck[lh])(ss|sd|ps|pd)|)llam"
-    R"llam(mov(aps|ups|apd|upd|dqa|dqu|lps|hps|lhps|hlps|mskps|mskpd|d|q)|)llam"
+    R"llam(mov(aps|ups|apd|upd|dqa|dqu|lps|hps|lpd|hpd|lhps|hlps|mskps|mskpd|d|q)|)llam"
     R"llam(pmovmskb|pinsrw|pextrw|ucomis[sd]|cmp(eq|lt|le|unord|neq|nlt|nle|ord)?(ss|sd|ps|pd)|)llam"
-    R"llam(cvt(ss2sd|sd2ss|si2ss[q]?|si2sd[q]?)llam"
-    R"llam()|cvtts[sd]2si[q]?|(pxor|pand|pandn|por)|(padd|psub|pmul|psll|psrl|psra|pshuf|pack|punpc)llam"
+    R"llam(cvt(ss2sd|sd2ss|si2ss[lq]?|si2sd[lq]?)llam"
+    R"llam()|cvtts[sd]2si[lq]?|(pxor|pand|pandn|por)|(padd|psub|pmul|psll|psrl|psra|pshuf|pack|punpc)llam"
     R"llam(k|pcmpeq|pcmpgt|pmin|pmax)[a-z0-9]+)$)llam"
 )

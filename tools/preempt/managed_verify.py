@@ -676,10 +676,10 @@ X86_SAFE = re.compile(
     r"cmpxchg(8b|16b)|cmov[a-z]+|set[a-z]+|push[wq]?|pop[wq]?|j[a-z]+|"
     r"(bsf|bsr|bt|tzcnt)[wlq]?|bswap[lq]?|cdq|cqo|cwd|cbw|cwde|cdqe|cwtl|cltq|cqto|cltd|nop[wql]?|"
     r"(mov|add|sub|mul|div|sqrt|min|max|xor|and|or|shuf|unpck[lh])(ss|sd|ps|pd)|"
-    r"mov(aps|ups|apd|upd|dqa|dqu|lps|hps|lhps|hlps|mskps|mskpd|d|q)|"
+    r"mov(aps|ups|apd|upd|dqa|dqu|lps|hps|lpd|hpd|lhps|hlps|mskps|mskpd|d|q)|"
     r"pmovmskb|pinsrw|pextrw|ucomis[sd]|cmp(eq|lt|le|unord|neq|nlt|nle|ord)?(ss|sd|ps|pd)|"
-    r"cvt(ss2sd|sd2ss|si2ss[q]?|si2sd[q]?)|"
-    r"cvtts[sd]2si[q]?|(pxor|pand|pandn|por)|"
+    r"cvt(ss2sd|sd2ss|si2ss[lq]?|si2sd[lq]?)|"
+    r"cvtts[sd]2si[lq]?|(pxor|pand|pandn|por)|"
     r"(padd|psub|pmul|psll|psrl|psra|pshuf|pack|punpck|pcmpeq|pcmpgt|pmin|pmax)[a-z0-9]+)$")
 
 FORBIDDEN_REGISTERS = re.compile(
