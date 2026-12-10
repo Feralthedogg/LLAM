@@ -38,17 +38,19 @@ static llam_trace_event_t *trace_slot(llam_shard_t *shard, uint64_t sequence) {
  *
  * @param shard  Shard whose ring receives the event.
  * @param task   Task associated with the event, or NULL for shard-level events.
+ * @param parent Running task that admitted this task, or NULL for other events.
  * @param kind   Event kind.
  * @param from   Previous task state.
  * @param to     New task state.
  * @param reason Wait/block reason associated with the transition.
  */
-void llam_trace_shard(llam_shard_t *shard,
-                      llam_task_t *task,
-                      llam_trace_kind_t kind,
-                      llam_task_state_id_t from,
-                      llam_task_state_id_t to,
-                      llam_wait_reason_t reason) {
+static void record_transition(llam_shard_t *shard,
+                              llam_task_t *task,
+                              llam_task_t *parent,
+                              llam_trace_kind_t kind,
+                              llam_task_state_id_t from,
+                              llam_task_state_id_t to,
+                              llam_wait_reason_t reason) {
     if (LLAM_LIKELY(shard == NULL || shard->runtime == NULL || shard->runtime->trace_events_enabled == 0U)) {
         return;
     }
@@ -66,11 +68,24 @@ void llam_trace_shard(llam_shard_t *shard,
     }
     atomic_store_explicit(&event->ts_ns, llam_now_ns(), memory_order_relaxed);
     atomic_store_explicit(&event->task_id, task != NULL ? task->id : 0U, memory_order_relaxed);
+    atomic_store_explicit(&event->parent_id,
+                          parent != NULL && parent->owner_runtime == shard->runtime ? parent->id : 0U,
+                          memory_order_relaxed);
     atomic_store_explicit(&event->from_state, (unsigned)from, memory_order_relaxed);
     atomic_store_explicit(&event->to_state, (unsigned)to, memory_order_relaxed);
     atomic_store_explicit(&event->reason, (unsigned)reason, memory_order_relaxed);
     atomic_store_explicit(&event->kind, (unsigned)kind, memory_order_relaxed);
     atomic_store_explicit(&event->sequence, sequence, memory_order_release);
+}
+
+void llam_trace_shard(llam_shard_t *shard, llam_task_t *task, llam_trace_kind_t kind,
+                      llam_task_state_id_t from, llam_task_state_id_t to, llam_wait_reason_t reason) {
+    record_transition(shard, task, NULL, kind, from, to, reason);
+}
+
+void llam_trace_spawn(llam_shard_t *shard, llam_task_t *task, llam_task_t *parent) {
+    record_transition(shard, task, parent, LLAM_TRACE_STATE,
+                      LLAM_TASK_STATE_NEW, LLAM_TASK_STATE_RUNNABLE, LLAM_WAIT_NONE);
 }
 
 bool llam_trace_snapshot(llam_shard_t *shard, uint64_t sequence, llam_trace_snapshot_t *out) {
@@ -87,6 +102,7 @@ bool llam_trace_snapshot(llam_shard_t *shard, uint64_t sequence, llam_trace_snap
     *out = (llam_trace_snapshot_t){
         .ts_ns = atomic_load_explicit(&event->ts_ns, memory_order_relaxed),
         .task_id = atomic_load_explicit(&event->task_id, memory_order_relaxed),
+        .parent_id = atomic_load_explicit(&event->parent_id, memory_order_relaxed),
         .kind = atomic_load_explicit(&event->kind, memory_order_relaxed),
         .from_state = atomic_load_explicit(&event->from_state, memory_order_relaxed),
         .to_state = atomic_load_explicit(&event->to_state, memory_order_relaxed),
@@ -108,10 +124,11 @@ static int write_shard_trace(llam_shard_t *shard, int fd) {
             continue;
         }
         if (dprintf(fd, "{\"type\":\"event\",\"shard\":%u,\"seq\":%llu,"
-                        "\"time_ns\":%llu,\"task\":%llu,\"kind\":\"%s\","
+                        "\"time_ns\":%llu,\"task\":%llu,\"parent\":%llu,\"kind\":\"%s\","
                         "\"from\":\"%s\",\"to\":\"%s\",\"reason\":\"%s\"}\n",
                     shard->id, (unsigned long long)sequence,
                     (unsigned long long)snapshot.ts_ns, (unsigned long long)snapshot.task_id,
+                    (unsigned long long)snapshot.parent_id,
                     llam_trace_kind_name((llam_trace_kind_t)snapshot.kind),
                     llam_state_name_from_id((llam_task_state_id_t)snapshot.from_state),
                     llam_state_name_from_id((llam_task_state_id_t)snapshot.to_state),
@@ -128,7 +145,7 @@ static int write_runtime_trace(llam_runtime_t *runtime, int fd) {
         errno = ENOTSUP;
         return -1;
     }
-    if (dprintf(fd, "{\"type\":\"trace\",\"schema\":1,\"runtime\":%llu,\"shards\":%u}\n",
+    if (dprintf(fd, "{\"type\":\"trace\",\"schema\":2,\"runtime\":%llu,\"shards\":%u}\n",
                 (unsigned long long)runtime->runtime_id, runtime->active_shards) < 0) {
         return -1;
     }

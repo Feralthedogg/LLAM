@@ -621,6 +621,7 @@ void llam_timer_test_set_cancel_owner_sample_hook(
 #endif
 const char *llam_trace_kind_name(llam_trace_kind_t kind);
 bool llam_trace_snapshot(llam_shard_t *shard, uint64_t sequence, llam_trace_snapshot_t *out);
+void llam_trace_spawn(llam_shard_t *shard, llam_task_t *task, llam_task_t *parent);
 void llam_trace_shard(llam_shard_t *shard,
                     llam_task_t *task,
                     llam_trace_kind_t kind,

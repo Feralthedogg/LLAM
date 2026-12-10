@@ -236,6 +236,7 @@ typedef struct llam_trace_event {
     atomic_uint_fast64_t sequence;
     atomic_uint_fast64_t ts_ns;
     atomic_uint_fast64_t task_id;
+    atomic_uint_fast64_t parent_id;
     atomic_uint kind;
     atomic_uint from_state;
     atomic_uint to_state;
@@ -245,6 +246,7 @@ typedef struct llam_trace_event {
 typedef struct llam_trace_snapshot {
     uint64_t ts_ns;
     uint64_t task_id;
+    uint64_t parent_id;
     unsigned kind;
     unsigned from_state;
     unsigned to_state;

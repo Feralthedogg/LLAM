@@ -654,7 +654,7 @@ static llam_task_t *llam_spawn_on_runtime_owned(llam_runtime_t *rt,
         if (local_spawn) {
             wake_fanout = llam_spawn_should_wake_fanout(rt, target);
         }
-        llam_trace_shard(target, task, LLAM_TRACE_STATE, LLAM_TASK_STATE_NEW, LLAM_TASK_STATE_RUNNABLE, LLAM_WAIT_NONE);
+        llam_trace_spawn(target, task, g_llam_tls_task);
         pthread_mutex_unlock(&target->lock);
         if (!local_spawn) {
             llam_kick_shard(target);
