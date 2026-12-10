@@ -63,6 +63,21 @@ struct CallRecord {
 
 constexpr int64_t Win64ProbePage = 4096;
 
+bool windowsStackProbeTarget(StringRef Name) {
+    return Name == "___chkstk_ms" || Name == "__chkstk";
+}
+
+int64_t windowsPrologueInstructionBound(StringRef Opcode) {
+    // Include a REX prefix where it may be needed. The saved XMM form has a
+    // memory operand with a possible SIB and a signed 32-bit displacement.
+    if (Opcode == "PUSH64r") return 2;
+    if (Opcode == "MOV32ri" || Opcode == "MOV32ri64") return 6;
+    if (Opcode == "SUB64rr" || Opcode == "MOV64rr") return 3;
+    if (Opcode == "LEA64r" || Opcode == "MOV64rm" || Opcode == "MOV64mr") return 8;
+    if (Opcode == "MOVAPSmr" || Opcode == "MOVDQUmr" || Opcode == "MOVDQAmr") return 10;
+    return 15;
+}
+
 bool windowsProbeFitsUnwind(const MachineInstr &Call, int64_t Bytes, const TargetInstrInfo &TII) {
     // TEST8mi with RSP and a page displacement has an eight-byte encoding.
     // Win64 UNWIND_INFO can describe at most 255 bytes of prologue.
@@ -70,13 +85,24 @@ bool windowsProbeFitsUnwind(const MachineInstr &Call, int64_t Bytes, const Targe
         Bytes > (255 / 8) * Win64ProbePage) return false;
     int64_t SizeBound = ((Bytes + Win64ProbePage - 1) / Win64ProbePage) * 8;
     for (const MachineInstr &MI : *Call.getParent()) {
-        if (TII.getName(MI.getOpcode()) == "SEH_EndPrologue") return SizeBound <= 255;
+        StringRef Opcode = TII.getName(MI.getOpcode());
+        if (Opcode == "SEH_EndPrologue") return SizeBound <= 255;
         if (&MI == &Call || MI.isMetaInstruction()) continue;
         if (MI.isPseudo() || MI.isBranch() || MI.isCall() || MI.isReturn()) return false;
-        SizeBound += 15; // Maximum encoded x86 instruction length.
+        SizeBound += windowsPrologueInstructionBound(Opcode);
         if (SizeBound > 255) return false;
     }
     return false;
+}
+
+bool windowsProbeSizeRegister(const MachineInstr &Size, const TargetInstrInfo &TII,
+                              const TargetRegisterInfo &TRI) {
+    if (Size.getNumOperands() < 2 || !Size.getOperand(0).isReg() ||
+        !Size.getOperand(1).isImm()) return false;
+    StringRef Opcode = TII.getName(Size.getOpcode());
+    StringRef Register = TRI.getName(Size.getOperand(0).getReg());
+    return (Opcode == "MOV32ri" && Register == "EAX") ||
+           (Opcode == "MOV32ri64" && Register == "RAX");
 }
 
 int64_t fixedWindowsProbeSize(const MachineInstr &Call, const TargetInstrInfo &TII,
@@ -86,20 +112,17 @@ int64_t fixedWindowsProbeSize(const MachineInstr &Call, const TargetInstrInfo &T
         TII.getName(Call.getOpcode()) != "CALL64pcrel32" ||
         Call.getNumOperands() == 0 ||
         !Call.getOperand(0).isSymbol()) return 0;
-    StringRef Target = Call.getOperand(0).getSymbolName();
-    if (Target != "___chkstk_ms" && Target != "__chkstk") return 0;
+    if (!windowsStackProbeTarget(Call.getOperand(0).getSymbolName())) return 0;
 
     const MachineInstr *Size = Call.getPrevNode();
     const MachineInstr *Adjust = Call.getNextNode();
     if (Size == nullptr || Adjust == nullptr || !Size->getFlag(MachineInstr::FrameSetup) ||
         !Adjust->getFlag(MachineInstr::FrameSetup) ||
-        TII.getName(Size->getOpcode()) != "MOV32ri" ||
+        !windowsProbeSizeRegister(*Size, TII, TRI) ||
         TII.getName(Adjust->getOpcode()) != "SUB64rr") return 0;
-    if (Size->getNumOperands() < 2 || Adjust->getNumOperands() < 3 ||
-        !Size->getOperand(0).isReg() || !Size->getOperand(1).isImm() ||
+    if (Adjust->getNumOperands() < 3 ||
         !Adjust->getOperand(0).isReg() || !Adjust->getOperand(1).isReg() ||
         !Adjust->getOperand(2).isReg() ||
-        StringRef(TRI.getName(Size->getOperand(0).getReg())) != "EAX" ||
         StringRef(TRI.getName(Adjust->getOperand(0).getReg())) != "RSP" ||
         Adjust->getOperand(0).getReg() != Adjust->getOperand(1).getReg() ||
         StringRef(TRI.getName(Adjust->getOperand(2).getReg())) != "RAX") return 0;
@@ -143,6 +166,17 @@ void materializeWindowsStackProbes(MachineFunction &MF, const TargetInstrInfo &T
                 emitWindowsProbeTouches(MI, Bytes, TII);
         }
     }
+}
+
+std::string windowsProbeContext(const MachineInstr &MI, const TargetInstrInfo &TII) {
+    const MachineInstr *Before = MI.getPrevNode();
+    const MachineInstr *After = MI.getNextNode();
+    const MachineInstr *Unwind = After == nullptr ? nullptr : After->getNextNode();
+    auto Name = [&](const MachineInstr *Instr) -> StringRef {
+        return Instr == nullptr ? StringRef("none") : TII.getName(Instr->getOpcode());
+    };
+    return (Twine("; stack probe sequence: ") + Name(Before) + " / " + Name(After) +
+            " / " + Name(Unwind)).str();
 }
 
 // X86AsmPrinter inserts a Windows unwind NOP after a call immediately before an
@@ -444,6 +478,8 @@ public:
                     if (callEffect(Target) == LLAM_LLPM2_EFFECT_UNKNOWN) {
                         Failure = (Twine("unknown native call (") + Name + " " +
                                    (NameHint.empty() ? StringRef("indirect") : NameHint) + ")").str();
+                        if (T.isOSWindows() && windowsStackProbeTarget(NameHint))
+                            Failure += windowsProbeContext(MI, TII);
                     }
                 } else if (!MI.isReturn() && !sanitizerTrap(MI, Name, Arm) &&
                            !windowsNoreturnPadding(MI, Name, T) && !ordinaryOpcode(Name, Arm)) {
