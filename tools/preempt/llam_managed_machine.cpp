@@ -432,10 +432,19 @@ public:
                     (Name == "XPACI" && !T.isOSDarwin())) Failure = Name.str();
                 if (MI.isCall()) {
                     const Function *Target = nullptr;
+                    StringRef NameHint;
                     for (const MachineOperand &O : MI.operands()) {
-                        if (O.isGlobal()) Target = dyn_cast<Function>(O.getGlobal());
+                        if (O.isGlobal()) {
+                            Target = dyn_cast<Function>(O.getGlobal());
+                            NameHint = O.getGlobal()->getName();
+                        } else if (O.isSymbol()) {
+                            NameHint = O.getSymbolName();
+                        }
                     }
-                    if (callEffect(Target) == LLAM_LLPM2_EFFECT_UNKNOWN) Failure = "unknown native call";
+                    if (callEffect(Target) == LLAM_LLPM2_EFFECT_UNKNOWN) {
+                        Failure = (Twine("unknown native call (") + Name + " " +
+                                   (NameHint.empty() ? StringRef("indirect") : NameHint) + ")").str();
+                    }
                 } else if (!MI.isReturn() && !sanitizerTrap(MI, Name, Arm) &&
                            !windowsNoreturnPadding(MI, Name, T) && !ordinaryOpcode(Name, Arm)) {
                     Failure = Name.str();
