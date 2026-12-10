@@ -18,6 +18,7 @@
 #include "code.h"
 
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/Support/FormatVariadic.h"
 
 #include <array>
 #include <set>
@@ -327,11 +328,11 @@ uint64_t verifyManagedBody(const EntryView &view, const Instructions &code, cons
             require(!at(code, inst.target).windowsNoreturnPadding, "managed branch reaches Win64 call padding");
         }
         afterNoreturn = call != calls.end() && call->second;
-        if (next == entry.code_end)
-            require(inst.flow == Flow::Return || inst.flow == Flow::DirectBranch || inst.flow == Flow::Trap ||
-                    afterNoreturn,
-                    formatv("managed body falls through its extent at 0x{0:x-} ({1})",
-                            pc, inst.opcode).str());
+        if (next == entry.code_end && inst.flow != Flow::Return &&
+            inst.flow != Flow::DirectBranch && inst.flow != Flow::Trap && !afterNoreturn) {
+            throw std::runtime_error(
+                formatv("managed body falls through its extent at 0x{0:x-} ({1})", pc, inst.opcode).str());
+        }
         pc = next;
     }
     require(callsSeen == calls.size() && code.contains(entry.managed_entry), "managed entry or call is missing");

@@ -278,7 +278,7 @@ std::string symbolName(const Twine &Name, const DataLayout &DL) {
 bool ordinaryOpcode(StringRef Name, bool Arm) {
     static const Regex ArmProfile(
         "^((ADD|ADDS|SUB|SUBS)[WX](ri|rs|rx|rx64)|"
-        "(AND|ANDS|ORR|EOR|BIC|ORN|EON)[WX](ri|rs)|"
+        "(AND|ANDS|ORR|EOR|BIC|BICS|ORN|EON)[WX](ri|rs)|"
         "(LSLV|LSRV|ASRV|RORV)[WX]r|(UBFM|SBFM|BFM)[WX]ri|EXTR[WX]rri|"
         "(MADD|MSUB)[WX]rrr|(SMADDL|UMADDL|SMSUBL|UMSUBL)rrr|"
         "(SMULH|UMULH)rr|(UDIV|SDIV)[WX]r|(MOVZ|MOVN|MOVK)[WX]i|"
