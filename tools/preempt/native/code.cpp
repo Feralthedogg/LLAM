@@ -292,6 +292,8 @@ Instruction Decoder::describe(const MCInst &inst, StringRef encoding, uint64_t p
     const bool trap = arm ? opcode == "BRK" && (armImmediate == 1 || (armImmediate & 0xff00U) == 0x5500U)
                           : (mnemonic == "ud1" || mnemonic == "ud1l");
     Instruction info;
+    // MCInstrInfo's generated opcode-name table has static storage.
+    info.opcode = opcode;
     info.size = static_cast<uint8_t>(encoding.size());
     info.windowsNoreturnPadding = abi == LLAM_LLPM2_ABI_WIN64 && opcode == "INT3";
     info.flow = classify(*analysis, inst, trap || info.windowsNoreturnPadding);
@@ -426,7 +428,9 @@ const Instruction &at(const Instructions &code, uint64_t pc) {
 
 void checkOrdinary(const Instruction &inst, const llam_llpm2_entry_t &entry, uint64_t pc) {
     if (!inst.qualified || (inst.requiredIsa & ~entry.required_isa) != 0)
-        throw std::runtime_error(formatv("unqualified final opcode or continuation register at 0x{0:x-}", pc).str());
+        throw std::runtime_error(
+            formatv("unqualified final opcode or continuation register at 0x{0:x-} ({1})",
+                    pc, inst.opcode).str());
 }
 
 }

@@ -43,6 +43,7 @@ struct Assignment {
 };
 
 struct Instruction {
+    StringRef opcode;
     uint8_t size = 0;
     Flow flow = Flow::Plain;
     bool qualified = false;

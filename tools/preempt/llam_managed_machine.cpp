@@ -334,7 +334,8 @@ bool ordinaryOpcode(StringRef Name, bool Arm) {
         "PXOR|PAND|POR|PADD|PSUB|PMUL|PSLL|PSRL|PSRA|PSHUFD|PSHUFB|PSHUFLW|PSHUFHW|"
         "PMOVMSKB|PINSRW|PEXTRW|"
         "XORPS|XORPD|ANDPS|ANDPD|ORPS|ORPD|SHUFPS|SHUFPD|UNPCK|PACK|PUNPCK|"
-        "PCMPEQ|PCMPGT|PMIN|PMAX)[A-Za-z0-9_]*|COPY|KILL|IMPLICIT_DEF)$");
+        "PCMPEQ|PCMPGT|PMIN|PMAX)[A-Za-z0-9_]*|"
+        "CVTSI642S[DS]r[rm]|COPY|KILL|IMPLICIT_DEF)$");
     return (Arm ? ArmProfile : X86Profile).match(Name);
 }
 

@@ -329,7 +329,9 @@ uint64_t verifyManagedBody(const EntryView &view, const Instructions &code, cons
         afterNoreturn = call != calls.end() && call->second;
         if (next == entry.code_end)
             require(inst.flow == Flow::Return || inst.flow == Flow::DirectBranch || inst.flow == Flow::Trap ||
-                    afterNoreturn, "managed body falls through its extent");
+                    afterNoreturn,
+                    formatv("managed body falls through its extent at 0x{0:x-} ({1})",
+                            pc, inst.opcode).str());
         pc = next;
     }
     require(callsSeen == calls.size() && code.contains(entry.managed_entry), "managed entry or call is missing");
