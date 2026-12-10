@@ -95,6 +95,7 @@ import subprocess
 MAGIC = 0x4D504C4C
 PROFILE = 0x4C4C414D17010001
 MAX_RECORD_BYTES = 8 * 1024 * 1024
+MAX_IMAGE_METADATA_BYTES = 32 * 1024 * 1024
 MAX_SECTIONS = 4096
 MASK64 = (1 << 64) - 1
 
@@ -169,7 +170,7 @@ class Image:
         matches = [s for s in self.sections if s.name in names]
         require(len(matches) == 1, "missing or duplicate LLPM v2 section")
         section = matches[0]
-        require(not section.executable and not section.writable and section.size <= MAX_RECORD_BYTES,
+        require(not section.executable and not section.writable and section.size <= MAX_IMAGE_METADATA_BYTES,
                 "metadata section permissions/size are unqualified")
         require(section.size == section.file_size, "metadata cannot contain zero-fill")
         return section

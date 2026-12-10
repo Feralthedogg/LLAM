@@ -206,7 +206,7 @@ int llam_managed_image_validate(const llam_managed_image_t *image, const uintptr
     if (out != NULL) memset(out, 0, sizeof(*out));
     if (image == NULL || out == NULL || image->native_pin == NULL || image->section_count == 0U ||
         image->section_count > LLAM_MANAGED_IMAGE_MAX_SECTIONS || image->metadata_size == 0U ||
-        image->metadata_size > LLAM_LLPM2_MAX_BYTES ||
+        image->metadata_size > LLAM_LLPM2_MAX_IMAGE_BYTES ||
         !llam_managed_image_readonly(image, image->metadata, image->metadata_size)) goto failed;
     if (expected_guards != NULL && (expected_guards[0] == 0U || expected_guards[1] == 0U)) goto failed;
     size_t capacity = image->metadata_size / (LLAM_LLPM2_HEADER_BYTES + LLAM_LLPM2_ENTRY_BYTES);

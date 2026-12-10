@@ -357,7 +357,7 @@ static int take_snapshot(uintptr_t address, elf_snapshot_t *snapshot, elf_anchor
     }
     snapshot->image.metadata = anchors[0].begin;
     snapshot->image.metadata_size = end - anchors[0].begin;
-    if (snapshot->image.metadata_size > LLAM_LLPM2_MAX_BYTES) { errno = E2BIG; return -1; }
+    if (snapshot->image.metadata_size > LLAM_LLPM2_MAX_IMAGE_BYTES) { errno = E2BIG; return -1; }
     return 0;
 }
 

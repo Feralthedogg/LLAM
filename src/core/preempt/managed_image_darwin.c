@@ -181,7 +181,8 @@ static int parse_commands(llam_managed_image_t *image, const struct mach_header_
                 };
                 if (memcmp(section.sectname, "__llam_managed", 15U) == 0) {
                     if (++metadata_count != 1U || executable || !readonly ||
-                        (section.flags & SECTION_TYPE) != S_REGULAR || section.size > LLAM_LLPM2_MAX_BYTES) goto invalid;
+                        (section.flags & SECTION_TYPE) != S_REGULAR ||
+                        section.size > LLAM_LLPM2_MAX_IMAGE_BYTES) goto invalid;
                     image->metadata = address;
                     image->metadata_size = (size_t)section.size;
                 }

@@ -233,14 +233,23 @@ typedef struct llam_cldeque {
 
 /** @brief Compact scheduler trace event stored in a per-shard ring buffer. */
 typedef struct llam_trace_event {
+    atomic_uint_fast64_t sequence;
     atomic_uint_fast64_t ts_ns;
     atomic_uint_fast64_t task_id;
     atomic_uint kind;
     atomic_uint from_state;
     atomic_uint to_state;
     atomic_uint reason;
-    atomic_uint shard;
 } llam_trace_event_t;
+
+typedef struct llam_trace_snapshot {
+    uint64_t ts_ns;
+    uint64_t task_id;
+    unsigned kind;
+    unsigned from_state;
+    unsigned to_state;
+    unsigned reason;
+} llam_trace_snapshot_t;
 
 /** @brief Metadata for a cached stack mapping and its usable stack range. */
 struct llam_stack_cache_entry {
@@ -1620,7 +1629,7 @@ struct llam_shard {
     uint64_t next_task_seq;
     llam_metrics_t metrics;
     llam_trace_event_t trace_ring[LLAM_TRACE_RING_CAP];
-    atomic_uint trace_head;
+    atomic_uint_fast64_t trace_head;
 };
 
 /**

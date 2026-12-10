@@ -59,7 +59,7 @@ const Region &Image::metadata() const {
     const auto &section = uniqueRegion(sections, [](const Region &s) {
         return s.name == ".llam.managed" || s.name == "__llam_managed" || s.name == ".llamm";
     }, "missing or duplicate LLPM v2 section");
-    require(!section.executable && !section.writable && section.size <= LLAM_LLPM2_MAX_BYTES &&
+    require(!section.executable && !section.writable && section.size <= LLAM_LLPM2_MAX_IMAGE_BYTES &&
             section.size == section.fileSize, "metadata section permissions or size are unqualified");
     return section;
 }

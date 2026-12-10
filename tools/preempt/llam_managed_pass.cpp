@@ -465,6 +465,8 @@ bool qualifiedIntrinsic(const Function &F) {
     case Intrinsic::fshr:
     case Intrinsic::fabs:
     case Intrinsic::bswap:
+    case Intrinsic::scmp:
+    case Intrinsic::ucmp:
     case Intrinsic::ubsantrap:
     case Intrinsic::returnaddress:
     case Intrinsic::experimental_cttz_elts:
@@ -499,23 +501,27 @@ void requireVerifiableCodegen(Module &M) {
 
 unsigned localEffects(Function &F,
                       const DenseMap<const Function *, std::string> &Annotations,
-                      const TargetLibraryInfo &TLI) {
+                      const TargetLibraryInfo &TLI, std::string &Reason) {
     unsigned Effects = Managed;
+    auto Reject = [&](const Twine &Message) {
+        if ((Effects & Unknown) == 0U) Reason = Message.str();
+        Effects |= Unknown;
+    };
     if (F.isVarArg() || F.getCallingConv() != CallingConv::C || F.hasPersonalityFn() ||
         F.hasFnAttribute(Attribute::Naked) || F.hasFnAttribute(Attribute::ReturnsTwice) ||
-        F.hasFnAttribute(Attribute::Convergent)) Effects |= Unknown;
+        F.hasFnAttribute(Attribute::Convergent)) Reject("function ABI or attributes");
     auto It = Annotations.find(&F);
     if (It != Annotations.end()) {
         StringRef A(It->second);
-        if (A.contains("llam-legacy;")) Effects |= Unknown;
+        if (A.contains("llam-legacy;")) Reject("legacy entry");
         if (A.contains("llam-native-affine;")) Effects |= Affine;
-        if (A.contains("llam-no-preempt;")) Effects |= Unknown;
+        if (A.contains("llam-no-preempt;")) Reject("non-preemptible entry");
     }
     for (Instruction &I : instructions(F)) {
         if (isa<InvokeInst>(I) || isa<CallBrInst>(I) || isa<IndirectBrInst>(I) ||
-            isa<ResumeInst>(I) || I.isEHPad()) Effects |= Unknown;
+            isa<ResumeInst>(I) || I.isEHPad()) Reject(Twine("instruction ") + I.getOpcodeName());
         if (const auto *A = dyn_cast<AllocaInst>(&I)) {
-            if (!A->isStaticAlloca()) Effects |= Unknown;
+            if (!A->isStaticAlloca()) Reject("dynamic stack allocation");
         }
         for (const Use &Operand : I.operands()) {
             if (referencesTLS(Operand.get())) Effects |= Affine;
@@ -523,27 +529,30 @@ unsigned localEffects(Function &F,
         const auto *Call = dyn_cast<CallBase>(&I);
         if (Call == nullptr) continue;
         if (Call->isInlineAsm() || Call->isMustTailCall()) {
-            Effects |= Unknown;
+            Reject("inline assembly or musttail call");
             continue;
         }
         const Function *Callee = Call->getCalledFunction();
         if (Callee == nullptr) {
             // Unannotated native function pointers do not acquire managed effects
             // merely because their C signatures happen to match.
-            Effects |= Unknown;
+            Reject("call without a finite managed target");
         } else if (!llam::managedCallMatches(*Call, *Callee)) {
-            Effects |= Unknown;
+            Reject(Twine("call ABI for ") + Callee->getName());
         } else if (Callee->isIntrinsic()) {
             if (!qualifiedIntrinsic(*Callee)) {
-                Effects |= Unknown;
+                Reject(Twine("intrinsic ") + Callee->getName());
             }
         } else if (Callee->isDeclaration()) {
             unsigned Effect = Callee->hasFnAttribute("llam.managed.declaration")
                 ? LLAM_LLPM2_EFFECT_MANAGED : declaredEffect(*Callee, Annotations, TLI);
             // Typed blocking adapters are emitted by the SDK; an annotation on
             // an arbitrary native declaration cannot make an inline call park.
-            if (Effect == LLAM_LLPM2_EFFECT_FOREIGN_BLOCKING) Effects |= Unknown;
-            else Effects |= 1U << Effect;
+            if (Effect == LLAM_LLPM2_EFFECT_FOREIGN_BLOCKING) {
+                Reject(Twine("native declaration ") + Callee->getName());
+            } else {
+                Effects |= 1U << Effect;
+            }
         }
     }
     return Effects;
@@ -583,6 +592,7 @@ public:
         auto Annotations = annotations(M);
         SmallVector<Function *, 32> Functions;
         DenseMap<Function *, unsigned> Effects;
+        DenseMap<Function *, std::string> UnknownReasons;
         MD5 Digest;
         std::string IR;
         raw_string_ostream IRStream(IR);
@@ -602,7 +612,9 @@ public:
             // callers together; no native function-pointer contract is changed.
             normalizePrivateCallingConvention(F);
             Functions.push_back(&F);
-            Effects[&F] = localEffects(F, Annotations, TLI);
+            std::string Reason;
+            Effects[&F] = localEffects(F, Annotations, TLI, Reason);
+            if (!Reason.empty()) UnknownReasons[&F] = (F.getName() + ": " + Reason).str();
         }
         bool Changed;
         do {
@@ -614,7 +626,12 @@ public:
                     if (Call == nullptr) continue;
                     Function *Callee = Call->getCalledFunction();
                     auto It = Effects.find(Callee);
-                    if (It != Effects.end()) E |= It->second;
+                    if (It == Effects.end()) continue;
+                    if ((E & Unknown) == 0U && (It->second & Unknown) != 0U) {
+                        std::string Reason = UnknownReasons.lookup(Callee);
+                        UnknownReasons[F] = std::move(Reason);
+                    }
+                    E |= It->second;
                 }
                 Changed |= E != Effects[F];
                 Effects[F] = E;
@@ -666,7 +683,8 @@ public:
                 report_fatal_error("LLAM cross-image exports require an externally visible portable C definition");
             }
             if ((E & Unknown) != 0U && Required && !ExplicitLegacy) {
-                report_fatal_error(Twine("LLAM managed effect/ABI is unqualified: ") + Body->getName());
+                report_fatal_error(Twine("LLAM managed effect/ABI is unqualified: ") + Body->getName() +
+                                   " (" + UnknownReasons.lookup(Body) + ")");
             }
             Body->addFnAttr("llam.managed.class", (E & Unknown) != 0U ? "0" : ((E & Affine) != 0U ? "2" : "1"));
             Body->addFnAttr("llam.managed.effects", std::to_string(E));

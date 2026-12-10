@@ -222,13 +222,13 @@ static void llam_trace_ring_init(llam_shard_t *shard) {
     }
     atomic_init(&shard->trace_head, 0U);
     for (i = 0U; i < LLAM_TRACE_RING_CAP; ++i) {
+        atomic_init(&shard->trace_ring[i].sequence, 0U);
         atomic_init(&shard->trace_ring[i].ts_ns, 0U);
         atomic_init(&shard->trace_ring[i].task_id, 0U);
         atomic_init(&shard->trace_ring[i].kind, 0U);
         atomic_init(&shard->trace_ring[i].from_state, 0U);
         atomic_init(&shard->trace_ring[i].to_state, 0U);
         atomic_init(&shard->trace_ring[i].reason, 0U);
-        atomic_init(&shard->trace_ring[i].shard, 0U);
     }
 }
 

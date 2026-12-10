@@ -285,6 +285,10 @@ that creation with a `preempt_mode` of `OFF` or `COOPERATIVE` and spawn with
 `LLAM_SPAWN_F_NO_PREEMPT` fail with `EINVAL`. With `ASYNC_AUTO`, qualified
 tasks use asynchronous preemption when available. Accepted legacy tasks run on
 an isolated compatibility lane and the effective policy reports `MIXED`.
+The immutable LLPM v2 section may hold up to 32 MiB of linked records. Each
+record has an independent 8 MiB limit and retains its entry, range and call
+quotas.
+
 An unqualified legacy busy loop has no asynchronous scheduling guarantee.
 
 ## Calls, native TLS, and blocking

@@ -269,7 +269,8 @@ static int collect_sections(llam_managed_image_t *image, const pe_headers_t *hea
             .begin = address, .size = size, .executable = executable, .readonly_after_relocation = readonly
         };
         if (metadata) {
-            if (executable || !readonly || size < LLAM_LLPM2_HEADER_BYTES || size > LLAM_LLPM2_MAX_BYTES ||
+            if (executable || !readonly || size < LLAM_LLPM2_HEADER_BYTES ||
+                size > LLAM_LLPM2_MAX_IMAGE_BYTES ||
                 size > section->SizeOfRawData ||
                 (section->Characteristics & IMAGE_SCN_CNT_INITIALIZED_DATA) == 0U ||
                 !llam_managed_image_readonly(image, address, size)) goto invalid;

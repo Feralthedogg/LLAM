@@ -292,7 +292,7 @@ jobs:
         shell: pwsh
         run: |
           .\scripts\package_release_windows.ps1 -Target windows-x86_64 -BuildDir build/windows-msvc `
-            -ManagedBuildDir build/windows-native -Version ci -LibraryVersion 3.1.0
+            -ManagedBuildDir build/windows-native -Version ci -LibraryVersion 3.1.1
           $root = Join-Path $env:RUNNER_TEMP 'managed-package'
           Expand-Archive -LiteralPath target/dist/llam-ci-windows-x86_64.zip -DestinationPath $root
           $package = Join-Path $root 'llam-ci-windows-x86_64'

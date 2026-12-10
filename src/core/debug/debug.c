@@ -572,9 +572,8 @@ static void llam_dump_runtime_state_impl(llam_runtime_t *rt, int fd) {
     for (i = 0; shards != NULL && i < active_shards; ++i) {
         llam_shard_t *shard = &shards[i];
         size_t trace_count;
-        unsigned trace_head;
-        unsigned begin;
-        unsigned j;
+        uint64_t trace_head;
+        uint64_t begin;
         llam_task_t *current;
         llam_worker_t *owner;
         uint64_t last_safepoint_ns = 0U;
@@ -859,20 +858,19 @@ static void llam_dump_runtime_state_impl(llam_runtime_t *rt, int fd) {
                 (unsigned long long)shard->processor.allocator.io_buffer_remote_frees,
                 (unsigned long long)shard->processor.allocator.io_buffer_remote_drains);
         dprintf(fd, "    trace:\n");
-        for (j = begin; j < begin + (unsigned)trace_count; ++j) {
-            const llam_trace_event_t *event = &shard->trace_ring[j % LLAM_TRACE_RING_CAP];
-            unsigned kind = atomic_load_explicit(&event->kind, memory_order_acquire);
-            unsigned from_state = atomic_load_explicit(&event->from_state, memory_order_relaxed);
-            unsigned to_state = atomic_load_explicit(&event->to_state, memory_order_relaxed);
-            unsigned reason = atomic_load_explicit(&event->reason, memory_order_relaxed);
+        for (size_t j = 0U; j < trace_count; ++j) {
+            llam_trace_snapshot_t event;
+            if (!llam_trace_snapshot(shard, begin + j + 1U, &event)) {
+                continue;
+            }
             dprintf(fd,
                     "      ts=%llu kind=%s task=%llu %s->%s reason=%s\n",
-                    (unsigned long long)atomic_load_explicit(&event->ts_ns, memory_order_relaxed),
-                    llam_trace_kind_name((llam_trace_kind_t)kind),
-                    (unsigned long long)atomic_load_explicit(&event->task_id, memory_order_relaxed),
-                    llam_state_name_from_id((llam_task_state_id_t)from_state),
-                    llam_state_name_from_id((llam_task_state_id_t)to_state),
-                    llam_wait_reason_name((llam_wait_reason_t)reason));
+                    (unsigned long long)event.ts_ns,
+                    llam_trace_kind_name((llam_trace_kind_t)event.kind),
+                    (unsigned long long)event.task_id,
+                    llam_state_name_from_id((llam_task_state_id_t)event.from_state),
+                    llam_state_name_from_id((llam_task_state_id_t)event.to_state),
+                    llam_wait_reason_name((llam_wait_reason_t)event.reason));
         }
         pthread_mutex_unlock(&shard->lock);
         pthread_mutex_unlock(&shard->opaque_lock);

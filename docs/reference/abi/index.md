@@ -13,14 +13,18 @@ All other non-static implementation symbols are private even if a platform
 linker happens to export them. Language runtimes must bind only documented
 public symbols.
 
-LLAM 3.1.0 exposes ABI 2.7. The 3.0.0 archives expose ABI 2.4.
+LLAM 3.1.1 exposes ABI 2.8. The 3.1.0 archives expose ABI 2.7.
 
 ```text
-LLAM_VERSION         = 3.1.0
+LLAM_VERSION         = 3.1.1
 LLAM_ABI_VERSION_MAJOR = 2
-LLAM_ABI_VERSION_MINOR = 7
+LLAM_ABI_VERSION_MINOR = 8
 LLAM_ABI_VERSION       = (major << 16) | minor
 ```
+
+ABI 2.8 adds `llam_runtime_write_trace_json_handle` for bounded task transitions.
+All public layouts are unchanged. Resolve the symbol and require minor >= 8
+before calling it.
 
 ABI 2.7 adds `llam_task_group_spawn_result_ex` with the status returned directly
 and extends task-owned locals to qualified portable managed tasks. It also adds

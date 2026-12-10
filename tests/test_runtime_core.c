@@ -3551,12 +3551,13 @@ static void *trace_race_thread(void *arg) {
     while (atomic_load_explicit(&state->start, memory_order_acquire) == 0U) {
     }
     for (unsigned i = 0U; i < 20000U; ++i) {
+        bool idle = (i % 2U) == 0U;
         llam_trace_shard(state->shard,
                          NULL,
-                         LLAM_TRACE_IDLE,
-                         LLAM_TASK_STATE_RUNNABLE,
-                         LLAM_TASK_STATE_PARKED,
-                         LLAM_WAIT_NONE);
+                         idle ? LLAM_TRACE_IDLE : LLAM_TRACE_WAKE,
+                         idle ? LLAM_TASK_STATE_RUNNABLE : LLAM_TASK_STATE_PARKED,
+                         idle ? LLAM_TASK_STATE_PARKED : LLAM_TASK_STATE_RUNNABLE,
+                         idle ? LLAM_WAIT_NONE : LLAM_WAIT_JOIN);
     }
     return NULL;
 }
@@ -3939,6 +3940,26 @@ static int test_concurrent_init_sleep_contract(void) {
     return 0;
 }
 
+static bool trace_window_coherent(llam_shard_t *shard, uint64_t head) {
+    const uint64_t first = head > LLAM_TRACE_RING_CAP ? head - LLAM_TRACE_RING_CAP : 0U;
+    unsigned records = 0U;
+    for (uint64_t sequence = first + 1U; sequence <= head; ++sequence) {
+        llam_trace_snapshot_t event;
+        if (!llam_trace_snapshot(shard, sequence, &event)) {
+            continue;
+        }
+        ++records;
+        bool idle = event.kind == LLAM_TRACE_IDLE && event.from_state == LLAM_TASK_STATE_RUNNABLE &&
+                    event.to_state == LLAM_TASK_STATE_PARKED && event.reason == LLAM_WAIT_NONE;
+        bool wake = event.kind == LLAM_TRACE_WAKE && event.from_state == LLAM_TASK_STATE_PARKED &&
+                    event.to_state == LLAM_TASK_STATE_RUNNABLE && event.reason == LLAM_WAIT_JOIN;
+        if ((!idle && !wake) || event.task_id != 0U || event.ts_ns == 0U) {
+            return false;
+        }
+    }
+    return records != 0U;
+}
+
 static int test_concurrent_trace_ring_contract(void) {
     /*
      * Trace events can be emitted by peer wake paths, I/O completions,
@@ -3994,15 +4015,14 @@ static int test_concurrent_trace_ring_contract(void) {
         }
         joined[i] = true;
     }
-    if (atomic_load_explicit(&state.shard->trace_head, memory_order_acquire) <
-        TRACE_RACE_THREADS * TRACE_RACE_ITERS) {
-        llam_runtime_shutdown();
-        test_restore_env_value("LLAM_TRACE_EVENTS", saved_trace);
-        return test_fail("concurrent trace ring lost reservations");
-    }
+    uint64_t head = atomic_load_explicit(&state.shard->trace_head, memory_order_acquire);
+    llam_trace_snapshot_t old;
+    bool valid = head == TRACE_RACE_THREADS * TRACE_RACE_ITERS &&
+                 !llam_trace_snapshot(state.shard, 1U, &old) &&
+                 trace_window_coherent(state.shard, head);
     llam_runtime_shutdown();
     test_restore_env_value("LLAM_TRACE_EVENTS", saved_trace);
-    return 0;
+    return valid ? 0 : test_fail("concurrent trace ring recorded a mixed event or lost reservations");
 }
 
 static int test_concurrent_run_contract(void) {

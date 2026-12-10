@@ -208,17 +208,14 @@ void llam_fault_signal_handler(int signo, siginfo_t *info, void *ucontext) {
                                         (uintptr_t)task->stack_base + (uintptr_t)task->stack_size);
         off = llam_buf_append_str(buf, sizeof(buf), off, ")\n");
         if (shard != NULL) {
-            unsigned trace_head = atomic_load_explicit(&shard->trace_head, memory_order_acquire);
+            uint64_t trace_head = atomic_load_explicit(&shard->trace_head, memory_order_acquire);
+            llam_trace_snapshot_t event;
 
-            if (trace_head > 0U) {
-                const llam_trace_event_t *event = &shard->trace_ring[(trace_head - 1U) % LLAM_TRACE_RING_CAP];
-                unsigned kind = atomic_load_explicit(&event->kind, memory_order_acquire);
-                unsigned reason = atomic_load_explicit(&event->reason, memory_order_relaxed);
-
+            if (llam_trace_snapshot(shard, trace_head, &event)) {
                 off = llam_buf_append_str(buf, sizeof(buf), off, "  last_trace=");
-                off = llam_buf_append_str(buf, sizeof(buf), off, llam_trace_kind_name((llam_trace_kind_t)kind));
+                off = llam_buf_append_str(buf, sizeof(buf), off, llam_trace_kind_name((llam_trace_kind_t)event.kind));
                 off = llam_buf_append_str(buf, sizeof(buf), off, " reason=");
-                off = llam_buf_append_str(buf, sizeof(buf), off, llam_wait_reason_name((llam_wait_reason_t)reason));
+                off = llam_buf_append_str(buf, sizeof(buf), off, llam_wait_reason_name((llam_wait_reason_t)event.reason));
                 off = llam_buf_append_char(buf, sizeof(buf), off, '\n');
             }
         }

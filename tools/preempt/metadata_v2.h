@@ -36,7 +36,9 @@ extern "C" {
 #define LLAM_LLPM2_MAX_ENTRIES 4096U
 #define LLAM_LLPM2_MAX_RANGES 65536U
 #define LLAM_LLPM2_MAX_CALLS 65536U
+/* Limit each compiler record independently of the final linker aggregation. */
 #define LLAM_LLPM2_MAX_BYTES (8U * 1024U * 1024U)
+#define LLAM_LLPM2_MAX_IMAGE_BYTES (32U * 1024U * 1024U)
 #define LLAM_LLPM2_SECTION ".llam.managed"
 #define LLAM_LLPM2_PROFILE_LLVM23 UINT64_C(0x4c4c414d17010001)
 

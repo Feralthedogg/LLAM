@@ -57,10 +57,10 @@ extern "C" {
 
 #define LLAM_VERSION_MAJOR 3U
 #define LLAM_VERSION_MINOR 1U
-#define LLAM_VERSION_PATCH 0U
+#define LLAM_VERSION_PATCH 1U
 
 #define LLAM_ABI_VERSION_MAJOR 2U
-#define LLAM_ABI_VERSION_MINOR 7U
+#define LLAM_ABI_VERSION_MINOR 8U
 /** @brief Packed public ABI version used by dynamic loaders. */
 #define LLAM_ABI_VERSION ((LLAM_ABI_VERSION_MAJOR << 16U) | LLAM_ABI_VERSION_MINOR)
 
@@ -807,6 +807,20 @@ LLAM_API int llam_runtime_drain_until(llam_runtime_t *runtime, uint64_t deadline
  * @return 0 on success, -1 with @c errno set.
  */
 LLAM_API int llam_runtime_write_stats_json_handle(llam_runtime_t *runtime, int fd);
+
+/**
+ * @brief Export bounded per-shard task transitions as schema 1 NDJSON.
+ *
+ * Host only. Enable capture with LLAM_TRACE_EVENTS=1 before creating the
+ * runtime. Each event carries a shard-local reservation sequence and a task ID.
+ * Each shard footer counts overwritten and missing events. Neither shard-local
+ * sequence nor monotonic time establishes ordering between shards.
+ *
+ * @param runtime Explicit runtime to report.
+ * @param fd Destination file descriptor, still owned by the caller.
+ * @return 0 on success, -1 with errno set (ENOTSUP when capture is disabled).
+ */
+LLAM_API int llam_runtime_write_trace_json_handle(llam_runtime_t *runtime, int fd);
 
 /**
  * @brief Write the same best-effort diagnostic dump for an explicit runtime.
