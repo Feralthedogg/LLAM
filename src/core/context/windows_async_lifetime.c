@@ -2433,8 +2433,11 @@ llam_windows_async_try_capture_worker(llam_runtime_t *rt, unsigned id,
     }
     captured = &op->bank->captured;
     redirected = &op->bank->redirected;
+    llam_shard_t *shard = op->shard;
     (void)atomic_fetch_add_explicit(&control->capture_attempts, 1U,
                                     memory_order_relaxed);
+    atomic_fetch_add_explicit(&shard->metrics.async_preempt_requests, 1U,
+                              memory_order_relaxed);
     previous = llam_windows_async_remote_suspend(control, op->native_thread);
     if (previous == (DWORD)-1) {
         llam_windows_async_uncertain_transaction();
@@ -2518,6 +2521,8 @@ llam_windows_async_try_capture_worker(llam_runtime_t *rt, unsigned id,
     }
     (void)atomic_fetch_add_explicit(&control->captures, 1U,
                                     memory_order_relaxed);
+    atomic_fetch_add_explicit(&shard->metrics.async_preempt_captures, 1U,
+                              memory_order_relaxed);
     return LLAM_WINDOWS_ASYNC_CAPTURED;
 }
 
@@ -2650,6 +2655,7 @@ bool llam_windows_async_lifetime_try_restore(llam_windows_async_operation_t *op)
             llam_windows_async_uncertain_transaction();
         return false;
     }
+    llam_shard_t *shard = op->shard;
     if (!SetThreadContext(op->native_thread, llam_windows_async_restore_context(op->bank))) {
         llam_windows_async_uncertain_transaction();
     }
@@ -2662,6 +2668,8 @@ bool llam_windows_async_lifetime_try_restore(llam_windows_async_operation_t *op)
     }
     (void)atomic_fetch_add_explicit(&control->restores, 1U,
                                     memory_order_relaxed);
+    atomic_fetch_add_explicit(&shard->metrics.async_preempt_resumes, 1U,
+                              memory_order_relaxed);
     if (op->bank->migrated)
         atomic_fetch_add_explicit(&control->peer_restores, 1U, memory_order_relaxed);
 #if defined(LLAM_ENABLE_TEST_HOOKS)

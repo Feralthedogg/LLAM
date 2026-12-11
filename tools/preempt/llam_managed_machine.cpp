@@ -19,6 +19,8 @@
 #include "managed_llvm_contract.h"
 
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/STLExtras.h"
+#include "llvm/CodeGen/MachineFrameInfo.h"
 #include "llvm/CodeGen/MachineFunctionPass.h"
 #include "llvm/CodeGen/MachineInstrBuilder.h"
 #include "llvm/CodeGen/MachineJumpTableInfo.h"
@@ -81,8 +83,7 @@ int64_t windowsPrologueInstructionBound(StringRef Opcode) {
 bool windowsProbeFitsUnwind(const MachineInstr &Call, int64_t Bytes, const TargetInstrInfo &TII) {
     // TEST8mi with RSP and a page displacement has an eight-byte encoding.
     // Win64 UNWIND_INFO can describe at most 255 bytes of prologue.
-    if (Call.getParent() != &Call.getMF()->front() ||
-        Bytes > (255 / 8) * Win64ProbePage) return false;
+    if (Call.getParent() != &Call.getMF()->front()) return false;
     int64_t SizeBound = ((Bytes + Win64ProbePage - 1) / Win64ProbePage) * 8;
     for (const MachineInstr &MI : *Call.getParent()) {
         StringRef Opcode = TII.getName(MI.getOpcode());
@@ -103,6 +104,29 @@ bool windowsProbeSizeRegister(const MachineInstr &Size, const TargetInstrInfo &T
     StringRef Register = TRI.getName(Size.getOperand(0).getReg());
     return (Opcode == "MOV32ri" && Register == "EAX") ||
            (Opcode == "MOV32ri64" && Register == "RAX");
+}
+
+bool windowsProbeMatchesFixedFrame(const MachineInstr &Size, int64_t Bytes,
+                                   const TargetInstrInfo &TII) {
+    const MachineFunction &MF = *Size.getMF();
+    const MachineFrameInfo &Frame = MF.getFrameInfo();
+    if (Size.getParent() != &MF.front() || Frame.hasVarSizedObjects() ||
+        MF.getFunction().needsUnwindTableEntry()) return false;
+    if (llvm::any_of(MF.front(), [&](const MachineInstr &MI) {
+            return TII.getName(MI.getOpcode()).starts_with("SEH_");
+        })) return false;
+
+    // With no SEH directives, reconcile the fixed allocation with the
+    // preceding register pushes and LLVM's final stack size.
+    uint64_t StackSize = Bytes;
+    for (const MachineInstr &MI : MF.front()) {
+        if (&MI == &Size) return StackSize == Frame.getStackSize();
+        if (MI.isMetaInstruction()) continue;
+        if (!MI.getFlag(MachineInstr::FrameSetup) ||
+            TII.getName(MI.getOpcode()) != "PUSH64r") return false;
+        StackSize += 8;
+    }
+    return false;
 }
 
 int64_t fixedWindowsProbeSize(const MachineInstr &Call, const TargetInstrInfo &TII,
@@ -128,9 +152,11 @@ int64_t fixedWindowsProbeSize(const MachineInstr &Call, const TargetInstrInfo &T
         StringRef(TRI.getName(Adjust->getOperand(2).getReg())) != "RAX") return 0;
 
     int64_t Bytes = Size->getOperand(1).getImm();
+    if (Bytes < Win64ProbePage || Bytes > (255 / 8) * Win64ProbePage) return 0;
+    if (windowsProbeMatchesFixedFrame(*Size, Bytes, TII)) return Bytes;
+
     const MachineInstr *Unwind = Adjust->getNextNode();
-    if (Bytes < Win64ProbePage ||
-        Unwind == nullptr || TII.getName(Unwind->getOpcode()) != "SEH_StackAlloc" ||
+    if (Unwind == nullptr || TII.getName(Unwind->getOpcode()) != "SEH_StackAlloc" ||
         Unwind->getNumOperands() == 0 || !Unwind->getOperand(0).isImm() ||
         Unwind->getOperand(0).getImm() != Bytes) return 0;
     return windowsProbeFitsUnwind(Call, Bytes, TII) ? Bytes : 0;
