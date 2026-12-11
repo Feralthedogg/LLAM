@@ -1,5 +1,25 @@
 # LLAM ChangeLog
 
+## 3.1.1
+
+### Added
+
+* Expose bounded task traces through `llam_runtime_write_trace_json_handle`
+  in ABI 2.8. Schema 2 NDJSON reports same-runtime parent IDs on admission
+  and records event loss per shard.
+* Accept up to 32 MiB of linked LLPM v2 metadata in an immutable image
+  section. Individual records retain the 8 MiB limit and their entry,
+  range, and call quotas.
+
+### Fixed
+
+* Qualify fixed Win64 stack probes for frames that require no unwind table
+  by checking LLVM's recorded stack size. Publish Win64 asynchronous
+  capture and restore counts in the common diagnostics.
+* Register only the decoders available in the LLVM build. Extend managed
+  instruction qualification for x86-64 SSE2 moves and conversions and
+  AArch64 flag-setting bit clears.
+
 ## 3.1.0
 
 ### Added

@@ -107,9 +107,12 @@ keeps call return sites and uses direct branch targets, so the verifier can
 check every transfer of control. The driver preserves LLVM's `nomerge`
 directive through block layout and removes the printer flag before the
 LLVM 23 MIR reader sees it.
-On Win64, the producer materializes fixed frame stack probes when the
-resulting prologue fits the SEH unwind record. The probe and stack
-adjustment remain outside the set of preemptible instruction addresses.
+On Win64, the producer expands fixed-frame stack probes. For frames with SEH
+unwind information, the allocation must match the unwind entry and the prologue
+must fit its encoding limit. For functions that require no unwind table, the
+producer checks that the fixed allocation and preceding register pushes add up
+to LLVM's recorded stack size. Probe and stack adjustment instructions remain
+outside the set of preemptible addresses.
 
 Compile task translation units with the installed driver and use the driver
 again for the final link. Compile host setup code in native mode. For a POSIX

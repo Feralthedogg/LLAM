@@ -809,10 +809,11 @@ LLAM_API int llam_runtime_drain_until(llam_runtime_t *runtime, uint64_t deadline
 LLAM_API int llam_runtime_write_stats_json_handle(llam_runtime_t *runtime, int fd);
 
 /**
- * @brief Export bounded per-shard task transitions as schema 1 NDJSON.
+ * @brief Export bounded per-shard task transitions as schema 2 NDJSON.
  *
  * Host only. Enable capture with LLAM_TRACE_EVENTS=1 before creating the
  * runtime. Each event carries a shard-local reservation sequence and a task ID.
+ * An admission event names its same-runtime parent task when one exists.
  * Each shard footer counts overwritten and missing events. Neither shard-local
  * sequence nor monotonic time establishes ordering between shards.
  *

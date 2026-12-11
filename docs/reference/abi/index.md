@@ -24,7 +24,8 @@ LLAM_ABI_VERSION       = (major << 16) | minor
 
 ABI 2.8 adds `llam_runtime_write_trace_json_handle` for bounded task transitions.
 All public layouts are unchanged. Resolve the symbol and require minor >= 8
-before calling it.
+before calling it. See [task transition traces](../api/blocking.md#task-transition-traces)
+for the output format and loss accounting.
 
 ABI 2.7 adds `llam_task_group_spawn_result_ex` with the status returned directly
 and extends task-owned locals to qualified portable managed tasks. It also adds
