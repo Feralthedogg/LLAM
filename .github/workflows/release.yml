@@ -264,9 +264,11 @@ jobs:
             -DLLAM_MANAGED_TOOLING=required -DLLAM_PREEMPT_TOOLING=off
           cmake --build "$build" --target llam_managed_pass llam_managed_verify --parallel 2
           ctest --test-dir "$build" --output-on-failure --no-tests=error -R '^test_managed_(compiler|native_verify)$'
-          printf 'LLAM_MANAGED_PLUGIN_PATH=%s\n' "$build/llam_managed_pass.so" >> "$GITHUB_ENV"
-          printf 'LLAM_MANAGED_VERIFY_PATH=%s\n' "$build/llam-managed-verify" >> "$GITHUB_ENV"
-          printf 'LLAM_LLVM_BIN=%s\n' "$llvm_prefix/bin" >> "$GITHUB_ENV"
+          {
+            printf 'LLAM_MANAGED_PLUGIN_PATH=%s\n' "$build/llam_managed_pass.so"
+            printf 'LLAM_MANAGED_VERIFY_PATH=%s\n' "$build/llam-managed-verify"
+            printf 'LLAM_LLVM_BIN=%s\n' "$llvm_prefix/bin"
+          } >> "$GITHUB_ENV"
 
       - name: Package POSIX release archive
         if: runner.os != 'Windows'
@@ -279,6 +281,8 @@ jobs:
           if [ "${{ startsWith(github.ref, 'refs/tags/') }}" = "true" ]; then
             version="${GITHUB_REF_NAME#v}"
           fi
+          sh scripts/install.sh --dry-run --target "${{ matrix.target }}" |
+            grep -Fx "download https://github.com/Feralthedogg/LLAM/releases/download/v$version/llam-$version-${{ matrix.target }}.tar.xz"
           LLAM_RELEASE_VERSION="${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || 'dev' }}" \
           LLAM_VERSION="$version" \
             ./scripts/package_release.sh "${{ matrix.target }}"

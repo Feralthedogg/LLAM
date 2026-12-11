@@ -47,21 +47,21 @@ Some handy links:
 
 ## Install
 
-The commands and examples target **3.1.0 (ABI 2.7)**. Keep the headers and library
-from the same SDK together; a 2.2.1 SDK cannot build the 3.1.0 examples.
+The commands and examples target **3.1.1 (ABI 2.8)**. Keep the headers and library
+from the same SDK together.
 For a source installation, follow the [build guide](docs/start/build.md).
 
 Linux and macOS:
 
 ```bash
-curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.1.0/install.sh | sh -s -- --version 3.1.0 --prefix "$HOME/.local"
+curl -fsSL https://github.com/Feralthedogg/LLAM/releases/download/v3.1.1/install.sh | sh -s -- --version 3.1.1 --prefix "$HOME/.local"
 ```
 
 Windows:
 
 ```powershell
-Invoke-WebRequest "https://github.com/Feralthedogg/LLAM/releases/download/v3.1.0/install.ps1" -OutFile install.ps1
-.\install.ps1 -Version 3.1.0 -Prefix "$env:LOCALAPPDATA\LLAM"
+Invoke-WebRequest "https://github.com/Feralthedogg/LLAM/releases/download/v3.1.1/install.ps1" -OutFile install.ps1
+.\install.ps1 -Version 3.1.1 -Prefix "$env:LOCALAPPDATA\LLAM"
 ```
 
 Then link it from CMake and run your first task with the

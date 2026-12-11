@@ -17,10 +17,10 @@
 set -eu
 
 target="${1:-}"
-version="${LLAM_RELEASE_VERSION:-${GITHUB_REF_NAME:-v3.1.0}}"
+version="${LLAM_RELEASE_VERSION:-${GITHUB_REF_NAME:-v3.1.1}}"
 version="${version#v}"
 abi_major="${LLAM_ABI_MAJOR:-2}"
-library_version="${LLAM_VERSION:-3.1.0}"
+library_version="${LLAM_VERSION:-3.1.1}"
 script_dir="$(dirname "$0")"
 root_dir="$(CDPATH='' cd "$script_dir/.." && pwd)"
 out_dir="$root_dir/target/dist"
