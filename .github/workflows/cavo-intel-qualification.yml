@@ -1,0 +1,89 @@
+# Copyright 2026 Feralthedogg
+# SPDX-License-Identifier: Apache-2.0
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     https://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+# See LICENSE.
+
+name: Cavo Intel candidate qualification
+on:
+  push:
+    branches: [cavo-intel-qualification]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  intel:
+    runs-on: macos-26-intel
+    timeout-minutes: 35
+    env:
+      RUSTUP_TOOLCHAIN: '1.95.0'
+      CARGO_INCREMENTAL: '0'
+      PYTHONDONTWRITEBYTECODE: '1'
+      CAVO_NATIVE_REQUIRED: '1'
+      CAVO_MANAGED_REQUIRED: '1'
+      CAVO_VERIFY_STDLIB_PATH: '1'
+    steps:
+      - name: Checkout the exact Cavo candidate
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: Feralthedogg/Cavo
+          ref: 7125d6ff8a0a2070fc52fa4d3b44f2d8eacf24fb
+          path: cavo
+          persist-credentials: false
+      - name: Checkout the pinned LLAM source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 63291a6380c31d2a6bd470c00f49d6cfaac66f7b
+          path: cavo/target/cavo-ci/llam
+          persist-credentials: false
+      - name: Restore the tested LLVM from LLAM candidate 47666685914
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          archive="$RUNNER_TEMP/llvm-23.1.2-intel.zip"
+          gh api --allow-escape-sequences repos/Feralthedogg/LLAM/actions/artifacts/15995177261/zip > "$archive"
+          printf '%s  %s\n' 1be5a2d9ebe126a3a150e1e5b0ebbf615394979f80319d695f9eb3ff6f1804d7 "$archive" | shasum -a 256 -c -
+          llvm="$RUNNER_TEMP/llam-llvm-intel"
+          mkdir -p -- "$llvm"
+          unzip -p "$archive" llvm.tar.gz | tar -xzf - -C "$llvm"
+          python3 -B -c 'import pathlib, sys; pathlib.Path(sys.argv[1]).unlink()' "$archive"
+          test "$("$llvm/build/bin/llvm-config" --version)" = 23.1.2
+          test "$(lipo -archs "$llvm/build/bin/opt")" = x86_64
+          printf 'CAVO_LLVM_BIN=%s/build/bin\n' "$llvm" >> "$GITHUB_ENV"
+      - name: Build the exact candidate and qualify its SDK
+        working-directory: cavo
+        shell: bash
+        run: |
+          rustup toolchain install 1.95.0 --profile minimal
+          bash .github/scripts/native-check.sh prepare-release
+      - name: Test real asynchronous capture and local native affinity
+        working-directory: cavo
+        shell: bash
+        run: |
+          python3 -B .github/scripts/bounded.py --seconds 420 -- cargo test --workspace --release --locked --offline --lib native_capture_and_restore_of_ -- --test-threads=1
+          python3 -B .github/scripts/bounded.py --seconds 180 -- cargo test --workspace --release --locked --offline --lib real_native_thread_is_shared_by_parent_and_local_child_across_park
+          python3 -B .github/scripts/bounded.py --seconds 180 -- cargo test --workspace --release --locked --offline --test native_cli managed_native_schedule_replays_the_checked_transitions
+      - name: Build and test a fresh installation
+        working-directory: cavo
+        shell: bash
+        run: |
+          python3 -B .github/scripts/bounded.py --seconds 900 -- python3 -B .github/scripts/package-release.py --compiler target/release/cavoite --sdk "$CAVO_LLAM_SDK" --out target/cavo-candidate
+      - name: Upload the verified Intel candidate
+        uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: cavo-candidate-macos-26-intel
+          path: cavo/target/cavo-candidate/
+          if-no-files-found: error
+          compression-level: 0
