@@ -91,6 +91,17 @@ static void public_check_empty(const public_state_t *state) {
     }
 }
 
+static bool public_unavailable(const llam_windows_async_preempt_opts_t *options) {
+    public_state_t fresh;
+    public_create(&fresh, LLAM_PREEMPT_STRICT);
+    int result = llam_runtime_enable_experimental_windows_async_preempt_ex(
+        fresh.runtime, options, sizeof(*options));
+    bool unavailable = result == -1 && errno == ENOTSUP;
+    if (unavailable) public_check_empty(&fresh);
+    llam_runtime_destroy(fresh.runtime);
+    return unavailable;
+}
+
 static void public_task(void *opaque) {
     public_state_t *state = (public_state_t *)opaque;
 
@@ -306,6 +317,12 @@ static int public_negatives(void) {
 
     if (llam_runtime_enable_experimental_windows_async_preempt_ex(
             state.runtime, &options, sizeof(options)) != 0) {
+        if (errno == ENOTSUP && public_unavailable(&options)) {
+            public_check_empty(&state);
+            llam_runtime_destroy(state.runtime);
+            puts("llam-async-public: negative cases rejected, legacy activation unavailable");
+            return 77;
+        }
         public_fail("retry after atomic rejection");
     }
     errno = 0;
