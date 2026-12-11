@@ -38,13 +38,13 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Feralthedogg/Cavo
-          ref: cdccf01835ba9a50fce648cb882229de0b54e6dd
+          ref: aeaa7c42984ea006198056787156920118ba93c1
           path: cavo
           persist-credentials: false
       - name: Checkout the pinned LLAM source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          ref: 63291a6380c31d2a6bd470c00f49d6cfaac66f7b
+          ref: 2cff36f231f4350644e0fc5e738db500a9995363
           path: cavo/target/cavo-ci/llam
           persist-credentials: false
       - name: Restore the tested LLVM from LLAM candidate 47666685914
