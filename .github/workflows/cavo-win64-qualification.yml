@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Feralthedogg/Cavo
-          ref: 0c3c0de19083a0c1b26a04663bc6bd6b66eba0ce
+          ref: aeaa7c42984ea006198056787156920118ba93c1
           path: cavo
           persist-credentials: false
       - name: Checkout the pinned LLAM source
