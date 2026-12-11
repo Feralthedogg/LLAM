@@ -81,4 +81,13 @@ jobs:
           Path("target/rc3-reclaim.cavo").write_text(contents)
           PY
           target/debug/cavoite.exe build -O2 --progress=never target/rc3-reclaim.cavo -o target/rc3-reclaim.exe
-          time python3 -B .github/scripts/bounded.py --seconds 120 -- target/rc3-reclaim.exe
+          python3 -B - <<'PY'
+          from pathlib import Path
+          import subprocess
+          import time
+          executable = Path("target/rc3-reclaim.exe").resolve()
+          start = time.monotonic()
+          result = subprocess.run([str(executable)], timeout=120)
+          print(f"1100 executor reclamations: {time.monotonic() - start:.3f}s, exit {result.returncode}")
+          raise SystemExit(result.returncode)
+          PY
