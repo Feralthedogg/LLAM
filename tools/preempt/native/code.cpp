@@ -153,12 +153,16 @@ private:
 };
 
 static void initializeTargets() {
+#ifdef LLAM_VERIFY_AARCH64
     LLVMInitializeAArch64TargetInfo();
     LLVMInitializeAArch64TargetMC();
     LLVMInitializeAArch64Disassembler();
+#endif
+#ifdef LLAM_VERIFY_X86
     LLVMInitializeX86TargetInfo();
     LLVMInitializeX86TargetMC();
     LLVMInitializeX86Disassembler();
+#endif
 }
 
 Decoder::Decoder(const Image &image) : arm(image.arch == LLAM_PREEMPT_METADATA_ARCH_AARCH64), abi(image.abi) {
