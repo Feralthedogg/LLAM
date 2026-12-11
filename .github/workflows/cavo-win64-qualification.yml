@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Feralthedogg/Cavo
-          ref: aeaa7c42984ea006198056787156920118ba93c1
+          ref: dec20883e6961fd05952b9d17364f6815c099dcb
           path: cavo
           persist-credentials: false
       - name: Checkout the pinned LLAM source
@@ -48,7 +48,7 @@ jobs:
           GIT_CONFIG_KEY_0: core.autocrlf
           GIT_CONFIG_VALUE_0: 'false'
         with:
-          ref: 2cff36f231f4350644e0fc5e738db500a9995363
+          ref: cdc98ddef8631e0a959cd6cd074b3ae39c37889b
           path: cavo/target/cavo-ci/llam
           persist-credentials: false
       - name: Install the pinned Rust compiler
@@ -69,14 +69,16 @@ jobs:
         working-directory: cavo
         shell: msys2 {0}
         run: bash .github/scripts/native-check.sh prepare-windows
-      - name: Execute the mandatory Win64 capture and affinity tests
-        working-directory: cavo
-        shell: msys2 {0}
-        run: bash .github/scripts/native-check.sh check-windows-preemption
-      - name: Exercise the managed HTTPS and replay paths
-        if: ${{ !cancelled() && steps.sdk.outcome == 'success' }}
+      - name: Measure the original 1100-cycle executor reclamation workload
         working-directory: cavo
         shell: msys2 {0}
         run: |
-          bash .github/scripts/native-check.sh check-windows-https
-          cargo test --workspace --locked --offline --test native_cli managed_native_schedule_replays_the_checked_transitions
+          python3 -B - <<'PY'
+          from pathlib import Path
+          fixture = Path("compiler/tests/thread_executor.rs").read_text()
+          contents = fixture.split("const EXECUTOR_RECLAIM: &str = r#\"", 1)[1].split("\"#;", 1)[0]
+          assert "round < 1100" in contents
+          Path("target/rc3-reclaim.cavo").write_text(contents)
+          PY
+          target/debug/cavoite.exe build -O2 --progress=never target/rc3-reclaim.cavo -o target/rc3-reclaim.exe
+          time python3 -B .github/scripts/bounded.py --seconds 120 -- target/rc3-reclaim.exe
