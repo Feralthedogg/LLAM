@@ -25,7 +25,7 @@ permissions:
 jobs:
   intel:
     runs-on: macos-26-intel
-    timeout-minutes: 35
+    timeout-minutes: 100
     env:
       RUSTUP_TOOLCHAIN: '1.95.0'
       CARGO_INCREMENTAL: '0'
@@ -38,7 +38,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: Feralthedogg/Cavo
-          ref: dec20883e6961fd05952b9d17364f6815c099dcb
+          ref: b5d51fbc1ee20326f37787de363743fd2deb7eff
           path: cavo
           persist-credentials: false
       - name: Checkout the pinned LLAM source
@@ -68,6 +68,7 @@ jobs:
         run: |
           rustup toolchain install 1.95.0 --profile minimal
           bash .github/scripts/native-check.sh prepare-release
+          cargo test --workspace --release --locked --offline --lib --test native_cli --no-run
       - name: Test real asynchronous capture and local native affinity
         working-directory: cavo
         shell: bash
